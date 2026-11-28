@@ -1,36 +1,49 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Lekka — distributor management
 
-## Getting Started
+Stock, GST billing, payments and outstanding (who owes whom) for FMCG distributors.
+Next.js 16 · TypeScript · PostgreSQL · Prisma · Tailwind.
 
-First, run the development server:
+## Run it
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
+pnpm install
+cp .env.example .env          # set DATABASE_URL and SESSION_SECRET
+createdb lekka_dev
+pnpm db:migrate               # create tables
+pnpm db:seed                  # optional demo data
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Demo login (after seeding): `demo@lekka.test` / `demo12345`
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## How it's built
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Folder | What lives there |
+|---|---|
+| `prisma/schema.prisma` | Database tables. **Read the rules at the top before changing it.** |
+| `src/lib/services/` | Business logic: purchases, sales (FEFO stock allocation), payments. All run inside DB transactions. |
+| `src/app/actions/` | Server Actions: validate form input with zod, call services. |
+| `src/lib/queries.ts` | Read-side helpers: balances, stock, stock value. |
+| `src/app/(app)/` | Logged-in screens. `src/app/(auth)/` login and signup. |
+| `src/components/` | UI. `invoice-form.tsx` is the sale/purchase bill editor. |
 
-## Learn More
+Core rules:
+- **Multi-tenant:** every query filters by `session.businessId` from `requireSession()`. Never trust an id from the browser without checking it belongs to that business.
+- **Money is integer paise.** Convert only with `toPaise` / `formatINR` in `src/lib/money.ts`.
+- **Ledgers are append-only.** `StockMovement` drives stock and `LedgerEntry` drives party balances (debit = they owe us, credit = we owe / they paid). To correct something, add a reversing entry; never edit or delete.
+- **Fixing mistakes:** cancelling a bill or payment marks it `CANCELLED` and adds opposite stock and ledger rows. A purchase can't be cancelled once its stock has been sold. A stock count mismatch becomes an `ADJUSTMENT` movement with a reason. Only OWNER/ADMIN can cancel or adjust.
+- **FEFO:** sales take stock from the batch that expires first, with row locks so two bills can't sell the same stock.
 
-To learn more about Next.js, take a look at the following resources:
+## Roadmap
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- [x] Cancel sales invoices, purchase bills and payments (reversing entries, reason + who + when)
+- [x] Stock adjustment against physical count, with reasons and history
+- [ ] Sales returns (partial) and expiry returns to supplier
+- [ ] Staff roles enforced per action; invite users; audit log
+- [ ] Business settings page (address, logo, invoice prefix, bank/UPI details on invoice)
+- [ ] UPI QR / payment link on invoice; WhatsApp Business API for automatic reminders
+- [ ] Schemes engine (buy X get Y, slab discounts) applied automatically
+- [ ] GST reports (GSTR-1 export), e-invoice and e-way bill through a GST provider
+- [ ] Tests: Vitest for `gst.ts` and services; Playwright for the bill flow
+- [ ] Salesman mobile app (React Native / Expo) with offline orders
+- [ ] Postgres row-level security as a second safety net for tenancy

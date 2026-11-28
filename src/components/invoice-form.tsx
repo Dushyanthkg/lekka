@@ -1,0 +1,287 @@
+"use client";
+
+import { useActionState, useMemo, useState } from "react";
+import { savePurchase, saveSale } from "@/app/actions/data";
+import { calcInvoice, calcLine } from "@/lib/gst";
+import { formatINR, toPaise } from "@/lib/money";
+import { Button, Card, ErrorNote, Field, Input, Select, inputClass } from "./ui";
+
+type Product = { id: string; name: string; gstRate: number; salePrice: number; stock: number; unit: string };
+type Party = { id: string; name: string; stateCode: string | null; balance: number; creditLimit: number };
+
+type Line = {
+  key: number;
+  productId: string;
+  qty: string;
+  freeQty: string;
+  rate: string; // rupees
+  discountPct: string;
+  batchNo: string;
+  expiry: string;
+  mrp: string;
+};
+
+let nextKey = 1;
+const blank = (): Line => ({
+  key: nextKey++,
+  productId: "",
+  qty: "",
+  freeQty: "",
+  rate: "",
+  discountPct: "",
+  batchNo: "",
+  expiry: "",
+  mrp: "",
+});
+
+export function InvoiceForm({
+  kind,
+  products,
+  parties,
+  businessState,
+  today,
+}: {
+  kind: "SALE" | "PURCHASE";
+  products: Product[];
+  parties: Party[];
+  businessState: string;
+  today: string;
+}) {
+  const isSale = kind === "SALE";
+  const [state, action, pending] = useActionState(isSale ? saveSale : savePurchase, undefined);
+  const [partyId, setPartyId] = useState("");
+  const [number, setNumber] = useState("");
+  const [date, setDate] = useState(today);
+  const [note, setNote] = useState("");
+  const [lines, setLines] = useState<Line[]>([blank()]);
+  const [allowOverCredit, setAllowOverCredit] = useState(false);
+
+  const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const party = parties.find((p) => p.id === partyId);
+  const interState = !!party?.stateCode && party.stateCode !== businessState;
+
+  const calc = lines
+    .filter((l) => l.productId)
+    .map((l) => ({
+      qty: Number(l.qty) || 0,
+      rate: toPaise(l.rate || 0),
+      discountPct: Number(l.discountPct) || 0,
+      gstRate: productMap.get(l.productId)!.gstRate,
+    }));
+  const totals = calcInvoice(calc, interState);
+  const overLimit =
+    isSale && party && party.creditLimit > 0 && party.balance + totals.total > party.creditLimit;
+
+  const update = (key: number, patch: Partial<Line>) =>
+    setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+
+  const payload = JSON.stringify({
+    partyId,
+    number,
+    date,
+    note,
+    allowOverCredit,
+    lines: lines
+      .filter((l) => l.productId)
+      .map((l) => ({
+        productId: l.productId,
+        qty: Number(l.qty) || 0,
+        freeQty: Number(l.freeQty) || 0,
+        rate: Number(l.rate) || 0,
+        discountPct: Number(l.discountPct) || 0,
+        ...(isSale ? {} : { batchNo: l.batchNo, expiry: l.expiry || null, mrp: Number(l.mrp) || 0 }),
+      })),
+  });
+
+  const cell = "px-2 py-2 align-top";
+  const small = `${inputClass} px-2`;
+
+  return (
+    <form action={action} className="space-y-6">
+      <input type="hidden" name="payload" value={payload} />
+      <ErrorNote error={state?.error} />
+
+      <Card className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label={isSale ? "Customer" : "Supplier"} className="sm:col-span-2">
+          <Select value={partyId} onChange={(e) => setPartyId(e.target.value)} required>
+            <option value="" disabled>
+              Choose…
+            </option>
+            {parties.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+          {party && (
+            <span className="mt-1 block text-xs text-slate-500">
+              {party.balance > 0
+                ? `Already owes ${formatINR(party.balance)}`
+                : party.balance < 0
+                  ? `You owe ${formatINR(-party.balance)}`
+                  : "No dues"}
+              {party.creditLimit > 0 && ` · limit ${formatINR(party.creditLimit)}`}
+              {interState && " · Inter-state (IGST)"}
+            </span>
+          )}
+        </Field>
+        {!isSale && (
+          <Field label="Supplier bill no.">
+            <Input value={number} onChange={(e) => setNumber(e.target.value)} required />
+          </Field>
+        )}
+        <Field label="Date">
+          <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+        </Field>
+      </Card>
+
+      <Card className="overflow-x-auto">
+        <table className="w-full min-w-[900px] text-sm">
+          <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th className="px-2 py-3 pl-4">Product</th>
+              {!isSale && <th className="px-2 py-3">Batch</th>}
+              {!isSale && <th className="px-2 py-3">Expiry</th>}
+              {!isSale && <th className="px-2 py-3">MRP ₹</th>}
+              <th className="px-2 py-3">Qty</th>
+              <th className="px-2 py-3">Free</th>
+              <th className="px-2 py-3">Rate ₹</th>
+              <th className="px-2 py-3">Disc %</th>
+              <th className="px-2 py-3">GST</th>
+              <th className="px-2 py-3 text-right">Amount</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {lines.map((l) => {
+              const p = productMap.get(l.productId);
+              const c = p
+                ? calcLine({
+                    qty: Number(l.qty) || 0,
+                    rate: toPaise(l.rate || 0),
+                    discountPct: Number(l.discountPct) || 0,
+                    gstRate: p.gstRate,
+                  })
+                : null;
+              const short = isSale && p && (Number(l.qty) || 0) + (Number(l.freeQty) || 0) > p.stock;
+              return (
+                <tr key={l.key}>
+                  <td className={`${cell} pl-4`}>
+                    <select
+                      className={`${small} min-w-56`}
+                      value={l.productId}
+                      onChange={(e) => {
+                        const np = productMap.get(e.target.value);
+                        update(l.key, {
+                          productId: e.target.value,
+                          rate: isSale && np ? String(np.salePrice / 100) : l.rate,
+                        });
+                      }}
+                    >
+                      <option value="">Select product…</option>
+                      {products.map((pr) => (
+                        <option key={pr.id} value={pr.id}>
+                          {pr.name}
+                          {isSale ? ` (${pr.stock} in stock)` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    {short && <div className="mt-1 text-xs text-rose-600">Only {p!.stock} in stock</div>}
+                  </td>
+                  {!isSale && (
+                    <>
+                      <td className={cell}>
+                        <input className={`${small} w-24`} value={l.batchNo} onChange={(e) => update(l.key, { batchNo: e.target.value })} />
+                      </td>
+                      <td className={cell}>
+                        <input type="date" className={`${small} w-36`} value={l.expiry} onChange={(e) => update(l.key, { expiry: e.target.value })} />
+                      </td>
+                      <td className={cell}>
+                        <input type="number" step="0.01" min="0" className={`${small} w-20`} value={l.mrp} onChange={(e) => update(l.key, { mrp: e.target.value })} />
+                      </td>
+                    </>
+                  )}
+                  <td className={cell}>
+                    <input type="number" min="0" className={`${small} w-20`} value={l.qty} onChange={(e) => update(l.key, { qty: e.target.value })} />
+                  </td>
+                  <td className={cell}>
+                    <input type="number" min="0" className={`${small} w-16`} value={l.freeQty} onChange={(e) => update(l.key, { freeQty: e.target.value })} title="Scheme free goods" />
+                  </td>
+                  <td className={cell}>
+                    <input type="number" step="0.01" min="0" className={`${small} w-24`} value={l.rate} onChange={(e) => update(l.key, { rate: e.target.value })} />
+                  </td>
+                  <td className={cell}>
+                    <input type="number" step="0.01" min="0" max="100" className={`${small} w-16`} value={l.discountPct} onChange={(e) => update(l.key, { discountPct: e.target.value })} />
+                  </td>
+                  <td className={`${cell} pt-4 text-slate-500`}>{p ? `${p.gstRate}%` : ""}</td>
+                  <td className={`${cell} pt-4 text-right tabular-nums font-medium`}>{c ? formatINR(c.amount) : ""}</td>
+                  <td className={`${cell} pr-4 pt-3`}>
+                    {lines.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}
+                        className="text-slate-400 hover:text-rose-600"
+                        aria-label="Remove line"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <div className="border-t border-slate-100 p-3">
+          <Button type="button" variant="secondary" onClick={() => setLines((ls) => [...ls, blank()])}>
+            + Add line
+          </Button>
+        </div>
+      </Card>
+
+      <div className="grid gap-6 md:grid-cols-2">
+        <Field label="Note">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
+        </Field>
+        <Card className="space-y-1 p-5 text-sm">
+          <Row label="Taxable value" value={formatINR(totals.taxable)} />
+          {interState ? (
+            <Row label="IGST" value={formatINR(totals.igst)} />
+          ) : (
+            <>
+              <Row label="CGST" value={formatINR(totals.cgst)} />
+              <Row label="SGST" value={formatINR(totals.sgst)} />
+            </>
+          )}
+          <Row label="Round off" value={formatINR(totals.roundOff)} />
+          <div className="flex justify-between border-t border-slate-200 pt-2 text-lg font-semibold">
+            <span>Total</span>
+            <span className="tabular-nums">{formatINR(totals.total)}</span>
+          </div>
+        </Card>
+      </div>
+
+      {overLimit && (
+        <label className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <input type="checkbox" checked={allowOverCredit} onChange={(e) => setAllowOverCredit(e.target.checked)} />
+          This bill takes {party!.name} over their credit limit. Allow anyway?
+        </label>
+      )}
+
+      <div className="flex justify-end">
+        <Button disabled={pending} className="px-8">
+          {pending ? "Saving…" : isSale ? "Save invoice" : "Save purchase"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between text-slate-600">
+      <span>{label}</span>
+      <span className="tabular-nums">{value}</span>
+    </div>
+  );
+}

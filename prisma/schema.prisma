@@ -1,0 +1,315 @@
+// Lekka — database schema
+//
+// Design rules (read before changing anything):
+// 1. Multi-tenant: every business-owned row carries `businessId`. Every query in
+//    src/lib must filter by the businessId from the session — never from the client.
+// 2. Money is stored as integer PAISE (₹1 = 100). Never use floats for money.
+// 3. Quantities are stored in the product's base unit (e.g. pieces).
+// 4. Stock and party balances are LEDGERS: StockMovement and LedgerEntry rows are
+//    append-only. Corrections are new rows, never edits. Batch.qtyOnHand is a cache
+//    that is updated in the same transaction as the movement.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Tenancy & users ────────────────────────────────────────────
+
+model Business {
+  id          String   @id @default(cuid())
+  name        String
+  gstin       String?
+  stateCode   String // 2-digit GST state code, e.g. "36" Telangana. Decides CGST+SGST vs IGST.
+  address     String?
+  phone       String?
+  nextSaleNo  Int      @default(1)
+  createdAt   DateTime @default(now())
+
+  members        Membership[]
+  products       Product[]
+  batches        Batch[]
+  parties        Party[]
+  invoices       Invoice[]
+  payments       Payment[]
+  stockMovements StockMovement[]
+  ledgerEntries  LedgerEntry[]
+}
+
+model User {
+  id           String       @id @default(cuid())
+  name         String
+  email        String       @unique
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+
+  stockMoves        StockMovement[] @relation("MoveBy")
+  ledgerEntries     LedgerEntry[]   @relation("LedgerBy")
+  cancelledInvoices Invoice[]       @relation("InvoiceCancelledBy")
+  cancelledPayments Payment[]       @relation("PaymentCancelledBy")
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  STAFF
+}
+
+model Membership {
+  id         String   @id @default(cuid())
+  userId     String
+  businessId String
+  role       Role     @default(STAFF)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, businessId])
+}
+
+// ─── Catalogue & stock ──────────────────────────────────────────
+
+model Product {
+  id           String   @id @default(cuid())
+  businessId   String
+  name         String
+  brand        String?
+  category     String?
+  hsn          String?
+  unit         String   @default("PCS")
+  packSize     Int      @default(1) // base units per case/box, e.g. 48 packets per carton
+  gstRate      Int      @default(18) // percent: 0, 5, 12, 18, 28
+  salePrice    Int // paise, per base unit, excluding GST (default selling rate)
+  reorderLevel Int      @default(0)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  batches  Batch[]
+  items    InvoiceItem[]
+  moves    StockMovement[]
+
+  @@unique([businessId, name])
+  @@index([businessId])
+}
+
+model Batch {
+  id            String    @id @default(cuid())
+  businessId    String
+  productId     String
+  batchNo       String
+  expiry        DateTime?
+  mrp           Int // paise per base unit
+  purchasePrice Int // paise per base unit, excluding GST
+  qtyOnHand     Int       @default(0) // cache of SUM(StockMovement.qty) for this batch
+  createdAt     DateTime  @default(now())
+
+  business Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  product  Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  moves    StockMovement[]
+
+  @@unique([productId, batchNo])
+  @@index([businessId, expiry])
+}
+
+enum StockMoveType {
+  PURCHASE
+  SALE
+  ADJUSTMENT
+  CANCELLATION // reverses the movements of a cancelled purchase or sale
+}
+
+enum AdjustmentReason {
+  COUNT_CORRECTION // physical count differs from the system
+  DAMAGED
+  EXPIRED
+  THEFT
+  FOUND // extra stock found
+  OTHER
+}
+
+model StockMovement {
+  id         String        @id @default(cuid())
+  businessId String
+  productId  String
+  batchId    String
+  qty        Int // +in / -out, base units
+  type       StockMoveType
+  reason     AdjustmentReason? // only for ADJUSTMENT
+  invoiceId  String?
+  note       String?
+  createdById String?
+  createdAt  DateTime      @default(now())
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  batch     Batch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  invoice   Invoice? @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  createdBy User?    @relation("MoveBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([businessId, productId])
+  @@index([businessId, type, createdAt])
+}
+
+// ─── Parties & money ────────────────────────────────────────────
+
+enum PartyType {
+  CUSTOMER
+  SUPPLIER
+  BOTH
+}
+
+model Party {
+  id          String    @id @default(cuid())
+  businessId  String
+  name        String
+  type        PartyType
+  phone       String?
+  gstin       String?
+  stateCode   String?
+  address     String?
+  creditLimit Int       @default(0) // paise; 0 = no limit
+  createdAt   DateTime  @default(now())
+
+  business Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoices Invoice[]
+  payments Payment[]
+  ledger   LedgerEntry[]
+
+  @@unique([businessId, name])
+  @@index([businessId])
+}
+
+enum InvoiceKind {
+  SALE
+  PURCHASE
+}
+
+enum DocStatus {
+  ACTIVE
+  CANCELLED
+}
+
+model Invoice {
+  id         String      @id @default(cuid())
+  businessId String
+  kind       InvoiceKind
+  number     String // our number for sales; supplier's bill number for purchases
+  date       DateTime
+  partyId    String
+  interState Boolean     @default(false)
+  taxable    Int // paise
+  cgst       Int         @default(0)
+  sgst       Int         @default(0)
+  igst       Int         @default(0)
+  roundOff   Int         @default(0)
+  total      Int // paise, what the party owes for this invoice
+  note       String?
+  createdById String?
+  createdAt  DateTime    @default(now())
+  // Cancelling never deletes: the bill stays visible, and reversing stock/ledger rows are added.
+  status        DocStatus @default(ACTIVE)
+  cancelledAt   DateTime?
+  cancelledById String?
+  cancelReason  String?
+
+  business    Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  party       Party           @relation(fields: [partyId], references: [id])
+  items       InvoiceItem[]
+  moves       StockMovement[]
+  cancelledBy User?           @relation("InvoiceCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+
+  // Not unique: a cancelled supplier bill can be re-entered with the same number.
+  // Uniqueness among ACTIVE bills is enforced in createPurchase().
+  @@index([businessId, kind, partyId, number])
+  @@index([businessId, kind, date])
+}
+
+model InvoiceItem {
+  id        String  @id @default(cuid())
+  invoiceId String
+  productId String
+  batchInfo String? // human-readable batch(es) used, e.g. "B12 x 40, B13 x 8"
+  qty       Int
+  freeQty   Int     @default(0) // scheme free goods (no charge, still moves stock)
+  rate      Int // paise per unit excl. GST
+  discountPct Float @default(0)
+  gstRate   Int
+  taxable   Int
+  tax       Int
+  amount    Int
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+}
+
+enum PaymentDirection {
+  IN // received from a customer
+  OUT // paid to a supplier
+}
+
+enum PaymentMode {
+  CASH
+  UPI
+  BANK
+  CHEQUE
+}
+
+model Payment {
+  id         String           @id @default(cuid())
+  businessId String
+  partyId    String
+  direction  PaymentDirection
+  amount     Int // paise
+  mode       PaymentMode
+  reference  String?
+  date       DateTime
+  note       String?
+  createdAt  DateTime         @default(now())
+  status        DocStatus @default(ACTIVE)
+  cancelledAt   DateTime?
+  cancelledById String?
+  cancelReason  String?
+
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  party       Party    @relation(fields: [partyId], references: [id])
+  cancelledBy User?    @relation("PaymentCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+
+  @@index([businessId, date])
+}
+
+enum LedgerType {
+  OPENING
+  SALE
+  PURCHASE
+  PAYMENT_IN
+  PAYMENT_OUT
+  CANCELLATION // opposite entry for a cancelled bill or payment
+}
+
+// Party balance = SUM(debit) - SUM(credit).
+//   > 0  → the party owes us (receivable)
+//   < 0  → we owe the party (payable)
+model LedgerEntry {
+  id         String     @id @default(cuid())
+  businessId String
+  partyId    String
+  date       DateTime
+  type       LedgerType
+  debit      Int        @default(0)
+  credit     Int        @default(0)
+  refId      String? // invoice or payment id
+  narration  String
+  createdById String?
+  createdAt  DateTime   @default(now())
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  party     Party    @relation(fields: [partyId], references: [id])
+  createdBy User?    @relation("LedgerBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([businessId, partyId, date])
+}
