@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState } from "react";
-import { createParty, createProduct, savePayment } from "@/app/actions/data";
+import { createParty, savePayment } from "@/app/actions/data";
 import type { FormState } from "@/app/actions/auth";
 import { INDIAN_STATES } from "@/lib/gst";
 import { Button, Card, ErrorNote, Field, Input, Select } from "./ui";
@@ -50,53 +50,6 @@ function AddPanel({
         <Button disabled={pending}>{pending ? "Saving…" : submitLabel}</Button>
       </form>
     </Card>
-  );
-}
-
-export function ProductForm() {
-  return (
-    <AddPanel title="Add product" action={createProduct} submitLabel="Save product">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Field label="Product name" className="sm:col-span-2">
-          <Input name="name" required placeholder="Lays Magic Masala 52g" />
-        </Field>
-        <Field label="Brand">
-          <Input name="brand" placeholder="Lays" />
-        </Field>
-        <Field label="Category">
-          <Input name="category" placeholder="Snacks" list="categories" />
-          <datalist id="categories">
-            {["Snacks", "Biscuits", "Chocolates", "Soaps", "Lotions", "Beverages", "Personal care"].map(
-              (c) => <option key={c} value={c} />,
-            )}
-          </datalist>
-        </Field>
-        <Field label="Selling rate (₹, excl. GST)">
-          <Input name="salePrice" type="number" step="0.01" min="0" required />
-        </Field>
-        <Field label="GST %">
-          <Select name="gstRate" defaultValue="18">
-            {[0, 5, 12, 18, 28].map((r) => (
-              <option key={r} value={r}>
-                {r}%
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="HSN code">
-          <Input name="hsn" placeholder="2005" />
-        </Field>
-        <Field label="Unit">
-          <Input name="unit" defaultValue="PCS" />
-        </Field>
-        <Field label="Pack size" hint="Units per case / carton">
-          <Input name="packSize" type="number" min="1" defaultValue="1" />
-        </Field>
-        <Field label="Reorder level" hint="Alert when stock falls below">
-          <Input name="reorderLevel" type="number" min="0" defaultValue="0" />
-        </Field>
-      </div>
-    </AddPanel>
   );
 }
 

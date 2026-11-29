@@ -44,23 +44,24 @@ async function main() {
   await db.membership.create({ data: { userId: user.id, businessId: business.id, role: "OWNER" } });
   const s: Session = { userId: user.id, businessId: business.id, role: "OWNER", name: user.name };
 
-  const P = (name: string, brand: string, category: string, hsn: string, gstRate: number, rupees: number, packSize: number, reorderLevel: number) =>
+  // GST 2.0 rates (from 22 Sep 2025) — snacks, biscuits, chocolates, soaps 5%; lotions 18%.
+  const P = (code: string, name: string, brand: string, category: string, hsn: string, gstRate: number, rupees: number, unit: string, caseUnit: string | null, packSize: number, reorderLevel: number) =>
     db.product.create({
-      data: { businessId: business.id, name, brand, category, hsn, gstRate, salePrice: Math.round(rupees * 100), packSize, reorderLevel },
+      data: { businessId: business.id, code, name, brand, category, hsn, gstRate, salePrice: Math.round(rupees * 100), unit, caseUnit, packSize: caseUnit ? packSize : 1, reorderLevel },
     });
 
   const products = {
-    lays: await P("Lays Classic Salted 52g", "Lays", "Snacks", "2005", 12, 17.0, 48, 96),
-    laysMasala: await P("Lays Magic Masala 52g", "Lays", "Snacks", "2005", 12, 17.0, 48, 96),
-    bingo: await P("Bingo Mad Angles 66g", "Bingo", "Snacks", "1905", 12, 17.0, 60, 120),
-    parleG: await P("Parle-G Biscuits 250g", "Parle", "Biscuits", "1905", 18, 21.0, 40, 80),
-    goodDay: await P("Good Day Cashew 200g", "Britannia", "Biscuits", "1905", 18, 34.0, 36, 72),
-    dairyMilk: await P("Dairy Milk 50g", "Cadbury", "Chocolates", "1806", 18, 34.0, 96, 96),
-    kitkat: await P("KitKat 4 Finger", "Nestle", "Chocolates", "1806", 18, 25.5, 96, 96),
-    lux: await P("Lux Soap 100g (4 pack)", "Lux", "Soaps", "3401", 18, 132.0, 24, 24),
-    dettol: await P("Dettol Soap 125g", "Dettol", "Soaps", "3401", 18, 46.0, 48, 48),
-    nivea: await P("Nivea Body Lotion 200ml", "Nivea", "Lotions", "3304", 18, 205.0, 24, 12),
-    vaseline: await P("Vaseline Intensive Care 300ml", "Vaseline", "Lotions", "3304", 18, 260.0, 24, 12),
+    lays: await P("LAY-CL-52", "Lays Classic Salted 52g", "Lays", "Chips", "2005", 5, 18.1, "PAC", "CTN", 48, 96),
+    laysMasala: await P("LAY-MM-52", "Lays Magic Masala 52g", "Lays", "Chips", "2005", 5, 18.1, "PAC", "CTN", 48, 96),
+    bingo: await P("BNG-MA-66", "Bingo Mad Angles 66g", "Bingo", "Snacks", "2106", 5, 18.1, "PAC", "CTN", 60, 120),
+    parleG: await P("PRL-G-250", "Parle-G 250g", "Parle", "Biscuits", "1905", 5, 22.6, "PAC", "CTN", 40, 80),
+    goodDay: await P("BRT-GD-200", "Britannia Good Day Cashew 200g", "Britannia", "Biscuits", "1905", 5, 36.5, "PAC", "CTN", 36, 72),
+    dairyMilk: await P("CDB-DM-50", "Cadbury Dairy Milk 50g", "Cadbury", "Chocolates", "1806", 5, 36.5, "PCS", "BOX", 96, 96),
+    kitkat: await P("NST-KK-37", "Nestle KitKat 4 Finger 37g", "Nestle", "Chocolates", "1806", 5, 27.4, "PCS", "BOX", 96, 96),
+    lux: await P("LUX-ST-100", "Lux Soft Touch Soap 100g", "Lux", "Soaps", "3401", 5, 33.0, "PCS", "CTN", 72, 72),
+    dettol: await P("DTL-OR-125", "Dettol Original Soap 125g", "Dettol", "Soaps", "3401", 5, 49.5, "PCS", "CTN", 72, 72),
+    nivea: await P("NIV-BL-200", "Nivea Body Lotion Nourishing 200ml", "Nivea", "Lotions & creams", "3304", 18, 205.0, "BTL", "CTN", 24, 12),
+    vaseline: await P("VSL-IC-300", "Vaseline Intensive Care Deep Moisture 300ml", "Vaseline", "Lotions & creams", "3304", 18, 260.0, "BTL", "CTN", 24, 12),
   };
 
   const party = (name: string, type: "CUSTOMER" | "SUPPLIER", phone: string, creditLimit = 0, stateCode?: string) =>
@@ -75,13 +76,14 @@ async function main() {
   const raju = await party("Raju General Stores", "CUSTOMER", "9200000003", 25000);
   const sai = await party("Sai Medicals & Provisions", "CUSTOMER", "9200000004");
 
-  const line = (productId: string, batchNo: string, expiryDays: number, mrp: number, qty: number, rate: number, freeQty = 0) => ({
-    productId, batchNo, expiry: day(expiryDays), mrp: mrp * 100, qty, freeQty, rate: Math.round(rate * 100), discountPct: 0,
+  // qty/rate are per `unit` (default: the product's base unit). MRP is per piece.
+  const line = (productId: string, batchNo: string, expiryDays: number, mrp: number, qty: number, rate: number, freeQty = 0, unit?: string) => ({
+    productId, batchNo, expiry: day(expiryDays), mrp: mrp * 100, qty, freeQty, rate: Math.round(rate * 100), discountPct: 0, unit,
   });
 
   await createPurchase(s, { partyId: pepsico.id, number: "PEP/2611/0442", date: day(-20), lines: [
-    line(products.lays.id, "LC2610A", 40, 20, 480, 13.4, 48),
-    line(products.laysMasala.id, "LM2610B", 25, 20, 480, 13.4),
+    line(products.lays.id, "LC2610A", 40, 20, 10, 643.2, 1, "CTN"),
+    line(products.laysMasala.id, "LM2610B", 25, 20, 10, 643.2, 0, "CTN"),
   ] });
   await createPurchase(s, { partyId: pepsico.id, number: "PEP/2611/0519", date: day(-6), lines: [
     line(products.laysMasala.id, "LM2611C", 85, 20, 288, 13.4),
@@ -90,7 +92,7 @@ async function main() {
     line(products.bingo.id, "BMA1125", 70, 20, 600, 13.2, 60),
   ] });
   await createPurchase(s, { partyId: hul.id, number: "HUL/7781", date: day(-12), lines: [
-    line(products.lux.id, "LX0925", 600, 160, 96, 108),
+    line(products.lux.id, "LX0925", 600, 40, 2, 1944, 0, "CTN"),
     line(products.vaseline.id, "VS0825", 500, 310, 48, 212),
     line(products.dettol.id, "DT1025", 700, 55, 144, 38),
     line(products.nivea.id, "NV0725", 45, 245, 24, 168),
@@ -104,12 +106,12 @@ async function main() {
     line(products.goodDay.id, "GD1125", 140, 40, 216, 27.6),
   ] });
 
-  const sl = (productId: string, qty: number, rupees: number, freeQty = 0, discountPct = 0) => ({
-    productId, qty, freeQty, rate: Math.round(rupees * 100), discountPct,
+  const sl = (productId: string, qty: number, rupees: number, freeQty = 0, discountPct = 0, unit?: string) => ({
+    productId, qty, freeQty, rate: Math.round(rupees * 100), discountPct, unit,
   });
 
   await createSale(s, { partyId: balaji.id, date: day(-9), lines: [
-    sl(products.lays.id, 192, 17), sl(products.laysMasala.id, 192, 17), sl(products.dairyMilk.id, 96, 34), sl(products.lux.id, 24, 132),
+    sl(products.lays.id, 4, 868.8, 0, 0, "CTN"), sl(products.laysMasala.id, 192, 18.1), sl(products.dairyMilk.id, 1, 3504, 0, 0, "BOX"), sl(products.lux.id, 24, 33),
   ] });
   await createSale(s, { partyId: ganesh.id, date: day(-7), lines: [
     sl(products.bingo.id, 120, 17, 12), sl(products.parleG.id, 80, 21), sl(products.dettol.id, 48, 46),

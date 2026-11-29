@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { GST_ALLOWED } from "@/lib/catalogue";
 import { toPaise } from "@/lib/money";
 import { requireSession } from "@/lib/session";
 import { BusinessError, cancelInvoice, createPurchase, createSale } from "@/lib/services/invoices";
@@ -15,7 +16,7 @@ import type { FormState } from "./auth";
 function friendly(e: unknown): FormState {
   if (e instanceof BusinessError) return { error: e.message };
   if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")
-    return { error: "This already exists (duplicate name or bill number)." };
+    return { error: "This already exists (same product name, item code or bill number)." };
   console.error(e);
   return { error: "Something went wrong. Please try again." };
 }
@@ -29,13 +30,21 @@ const opt = z
 // ─── Products ───────────────────────────────────────────────────
 
 const productSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .max(30, "Item code is too long")
+    .transform((v) => v || undefined)
+    .optional(),
   name: z.string().trim().min(1, "Product name is required"),
   brand: opt,
   category: opt,
   hsn: opt,
-  unit: z.string().trim().default("PCS"),
-  packSize: z.coerce.number().int().min(1).default(1),
-  gstRate: z.coerce.number().int().refine((v) => [0, 5, 12, 18, 28].includes(v), "Invalid GST rate"),
+  unit: z.string().trim().min(1).default("PCS"),
+  caseUnit: opt,
+  packSize: z.coerce.number().int().min(1, "Pack size must be at least 1").default(1),
+  gstRate: z.coerce.number().int().refine((v) => GST_ALLOWED.includes(v), "Invalid GST rate"),
   salePrice: z.string().min(1, "Selling price is required"),
   reorderLevel: z.coerce.number().int().min(0).default(0),
 });
@@ -44,9 +53,18 @@ export async function createProduct(_: FormState, form: FormData): Promise<FormS
   const s = await requireSession();
   const parsed = productSchema.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const d = parsed.data;
+  if (d.caseUnit && d.packSize < 2) return { error: `Enter how many ${d.unit} are in 1 ${d.caseUnit}.` };
+  if (d.caseUnit === d.unit) return { error: "The bigger unit must be different from the selling unit." };
   try {
     await db.product.create({
-      data: { ...parsed.data, salePrice: toPaise(parsed.data.salePrice), businessId: s.businessId },
+      data: {
+        ...d,
+        caseUnit: d.caseUnit ?? null,
+        packSize: d.caseUnit ? d.packSize : 1,
+        salePrice: toPaise(d.salePrice),
+        businessId: s.businessId,
+      },
     });
   } catch (e) {
     return friendly(e);
@@ -104,6 +122,7 @@ export async function createParty(_: FormState, form: FormData): Promise<FormSta
 
 const lineBase = {
   productId: z.string().min(1, "Choose a product on every line"),
+  unit: z.string().optional(),
   qty: z.coerce.number().int().min(0),
   freeQty: z.coerce.number().int().min(0).default(0),
   rate: z.coerce.number().min(0), // rupees from the form

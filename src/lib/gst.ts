@@ -1,6 +1,6 @@
 // GST maths for one invoice line and for a whole invoice. Pure functions — easy to unit test.
 
-export const GST_RATES = [0, 5, 12, 18, 28] as const;
+export const GST_RATES = [0, 5, 18, 40] as const; // GST 2.0 (from 22 Sep 2025)
 
 export const INDIAN_STATES: { code: string; name: string }[] = [
   ["01", "Jammu & Kashmir"], ["02", "Himachal Pradesh"], ["03", "Punjab"], ["04", "Chandigarh"],

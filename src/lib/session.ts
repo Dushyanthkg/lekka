@@ -3,6 +3,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
+import { db } from "@/lib/db";
 
 export const SESSION_COOKIE = "lk_session";
 const MAX_AGE = 60 * 60 * 24 * 30; // 30 days
@@ -63,8 +64,15 @@ export const getSession = cache(async () => {
  * Call at the top of every page and server action that touches business data.
  * The returned businessId is the ONLY tenant id you may use in queries.
  */
-export async function requireSession(): Promise<Session> {
+export const requireSession = cache(async (): Promise<Session> => {
   const s = await getSession();
   if (!s) redirect("/login");
-  return s;
-}
+  // The cookie alone isn't enough: the user may have been removed from the business
+  // (or the business deleted) since they logged in. Role is re-read so changes apply at once.
+  const m = await db.membership.findUnique({
+    where: { userId_businessId: { userId: s.userId, businessId: s.businessId } },
+    select: { role: true },
+  });
+  if (!m) redirect("/logout");
+  return { ...s, role: m.role };
+});

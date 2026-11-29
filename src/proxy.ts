@@ -3,7 +3,7 @@ import { jwtVerify } from "jose";
 
 // Optimistic auth check: bounce signed-out users to /login before rendering.
 // Real authorisation still happens in requireSession() inside every page/action.
-const PUBLIC = ["/login", "/signup"];
+const PUBLIC = ["/login", "/signup", "/logout"];
 
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -19,7 +19,7 @@ export async function proxy(req: NextRequest) {
   }
 
   if (!valid && !isPublic) return NextResponse.redirect(new URL("/login", req.url));
-  if (valid && (isPublic || pathname === "/"))
+  if (valid && (pathname === "/login" || pathname === "/signup" || pathname === "/"))
     return NextResponse.redirect(new URL("/dashboard", req.url));
   return NextResponse.next();
 }

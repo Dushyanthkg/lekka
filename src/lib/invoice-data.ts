@@ -18,10 +18,13 @@ export async function invoiceFormData(businessId: string, kind: "SALE" | "PURCHA
     businessState: business.stateCode,
     products: products.map((p) => ({
       id: p.id,
+      code: p.code,
       name: p.name,
       gstRate: p.gstRate,
       salePrice: p.salePrice,
       unit: p.unit,
+      caseUnit: p.caseUnit,
+      packSize: p.packSize,
       stock: stock.get(p.id) ?? 0,
     })),
     parties: parties.map((p) => ({

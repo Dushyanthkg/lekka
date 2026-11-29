@@ -135,9 +135,10 @@ export async function InvoiceView({ id, kind }: { id: string; kind: "SALE" | "PU
                   <td className="py-2 font-medium">{it.product.name}</td>
                   <td className="py-2 text-slate-600">{it.product.hsn}</td>
                   <td className="py-2 text-xs text-slate-500">{it.batchInfo}</td>
-                  <td className="py-2 text-right tabular-nums">
-                    {it.qty}
+                  <td className="py-2 text-right tabular-nums whitespace-nowrap">
+                    {it.qty} {it.unit}
                     {it.freeQty > 0 && <span className="text-xs text-emerald-700"> +{it.freeQty} free</span>}
+                    {it.unitFactor > 1 && <div className="text-[11px] text-slate-400">= {(it.qty + it.freeQty) * it.unitFactor} {it.product.unit}</div>}
                   </td>
                   <td className="py-2 text-right tabular-nums">{formatINR(it.rate)}</td>
                   <td className="py-2 text-right tabular-nums">{it.discountPct ? `${it.discountPct}%` : ""}</td>

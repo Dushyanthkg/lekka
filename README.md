@@ -32,6 +32,8 @@ Core rules:
 - **Money is integer paise.** Convert only with `toPaise` / `formatINR` in `src/lib/money.ts`.
 - **Ledgers are append-only.** `StockMovement` drives stock and `LedgerEntry` drives party balances (debit = they owe us, credit = we owe / they paid). To correct something, add a reversing entry; never edit or delete.
 - **Fixing mistakes:** cancelling a bill or payment marks it `CANCELLED` and adds opposite stock and ledger rows. A purchase can't be cancelled once its stock has been sold. A stock count mismatch becomes an `ADJUSTMENT` movement with a reason. Only OWNER/ADMIN can cancel or adjust.
+- **Units:** stock is always counted in the product's base unit (`unit`, a GST UQC like PAC/PCS/BTL). A product may have a bigger `caseUnit` (CTN/BOX) with `packSize` base units each. Bill lines store the unit they were billed in plus `unitFactor`, so "3 CTN" moves 3 × packSize from stock.
+- **Product suggestions:** `src/lib/catalogue.ts` holds ready-made products, categories (with suggested HSN + GST 2.0 rates), brands and units for the Add Product form. Rates are suggestions; distributors should confirm with their CA.
 - **FEFO:** sales take stock from the batch that expires first, with row locks so two bills can't sell the same stock.
 
 ## Roadmap

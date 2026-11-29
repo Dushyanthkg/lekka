@@ -10,8 +10,16 @@ export class BusinessError extends Error {}
 
 // ─── Purchases (stock IN, we owe supplier) ──────────────────────
 
+/** Base units per billed unit. Only the product's own unit or its case unit are allowed. */
+function unitFactor(p: { name: string; unit: string; caseUnit: string | null; packSize: number }, unit?: string) {
+  if (!unit || unit === p.unit) return { unit: p.unit, factor: 1 };
+  if (p.caseUnit && unit === p.caseUnit) return { unit: p.caseUnit, factor: p.packSize };
+  throw new BusinessError(`${p.name} can't be billed in ${unit}.`);
+}
+
 export type PurchaseLine = {
   productId: string;
+  unit?: string;
   batchNo: string;
   expiry?: string | null; // yyyy-mm-dd
   mrp: number; // paise
@@ -36,7 +44,7 @@ export async function createPurchase(
       const p = products.get(l.productId)!;
       if (l.qty <= 0 && l.freeQty <= 0) throw new BusinessError(`Quantity missing for ${p.name}.`);
       if (!l.batchNo.trim()) throw new BusinessError(`Batch number missing for ${p.name}.`);
-      return { ...l, gstRate: p.gstRate, ...calcLine({ ...l, gstRate: p.gstRate }) };
+      return { ...l, ...unitFactor(p, l.unit), gstRate: p.gstRate, ...calcLine({ ...l, gstRate: p.gstRate }) };
     });
     const totals = calcInvoice(priced, interState);
     const date = new Date(input.date);
@@ -70,6 +78,8 @@ export async function createPurchase(
           create: priced.map((l) => ({
             productId: l.productId,
             batchInfo: l.batchNo,
+            unit: l.unit,
+            unitFactor: l.factor,
             qty: l.qty,
             freeQty: l.freeQty,
             rate: l.rate,
@@ -84,8 +94,8 @@ export async function createPurchase(
     });
 
     for (const l of priced) {
-      const units = l.qty + l.freeQty;
-      // Effective cost per unit including free goods — used for margin reports.
+      const units = (l.qty + l.freeQty) * l.factor; // in base units
+      // Effective cost per base unit including free goods — used for margin reports.
       const unitCost = units ? Math.round(l.taxable / units) : l.rate;
       const batch = await tx.batch.upsert({
         where: { productId_batchNo: { productId: l.productId, batchNo: l.batchNo.trim() } },
@@ -134,6 +144,7 @@ export async function createPurchase(
 
 export type SaleLine = {
   productId: string;
+  unit?: string;
   qty: number;
   freeQty: number;
   rate: number;
@@ -154,7 +165,7 @@ export async function createSale(
     const priced = input.lines.map((l) => {
       const p = products.get(l.productId)!;
       if (l.qty <= 0 && l.freeQty <= 0) throw new BusinessError(`Quantity missing for ${p.name}.`);
-      return { ...l, gstRate: p.gstRate, ...calcLine({ ...l, gstRate: p.gstRate }) };
+      return { ...l, ...unitFactor(p, l.unit), gstRate: p.gstRate, ...calcLine({ ...l, gstRate: p.gstRate }) };
     });
     const totals = calcInvoice(priced, interState);
 
@@ -193,12 +204,14 @@ export async function createSale(
 
     for (const l of priced) {
       const p = products.get(l.productId)!;
-      const used = await allocateFEFO(tx, s, p.id, p.name, l.qty + l.freeQty, invoice.id);
+      const used = await allocateFEFO(tx, s, p.id, p.name, (l.qty + l.freeQty) * l.factor, invoice.id);
       await tx.invoiceItem.create({
         data: {
           invoiceId: invoice.id,
           productId: l.productId,
           batchInfo: used.map((u) => `${u.batchNo} × ${u.qty}`).join(", "),
+          unit: l.unit,
+          unitFactor: l.factor,
           qty: l.qty,
           freeQty: l.freeQty,
           rate: l.rate,

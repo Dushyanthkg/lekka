@@ -4,14 +4,26 @@ import { useActionState, useMemo, useState } from "react";
 import { savePurchase, saveSale } from "@/app/actions/data";
 import { calcInvoice, calcLine } from "@/lib/gst";
 import { formatINR, toPaise } from "@/lib/money";
+import { Combobox, type ComboOption } from "./combobox";
 import { Button, Card, ErrorNote, Field, Input, Select, inputClass } from "./ui";
 
-type Product = { id: string; name: string; gstRate: number; salePrice: number; stock: number; unit: string };
+type Product = {
+  id: string;
+  code: string | null;
+  name: string;
+  gstRate: number;
+  salePrice: number; // paise per base unit
+  stock: number; // base units
+  unit: string;
+  caseUnit: string | null;
+  packSize: number;
+};
 type Party = { id: string; name: string; stateCode: string | null; balance: number; creditLimit: number };
 
 type Line = {
   key: number;
   productId: string;
+  unit: string;
   qty: string;
   freeQty: string;
   rate: string; // rupees
@@ -25,6 +37,7 @@ let nextKey = 1;
 const blank = (): Line => ({
   key: nextKey++,
   productId: "",
+  unit: "",
   qty: "",
   freeQty: "",
   rate: "",
@@ -57,6 +70,16 @@ export function InvoiceForm({
   const [allowOverCredit, setAllowOverCredit] = useState(false);
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const productOptions: ComboOption[] = useMemo(
+    () =>
+      products.map((p) => ({
+        value: p.id,
+        label: p.name,
+        hint: [p.code, isSale ? `${p.stock} ${p.unit}` : null].filter(Boolean).join(" · "),
+      })),
+    [products, isSale],
+  );
+  const factor = (p: Product | undefined, unit: string) => (p && p.caseUnit && unit === p.caseUnit ? p.packSize : 1);
   const party = parties.find((p) => p.id === partyId);
   const interState = !!party?.stateCode && party.stateCode !== businessState;
 
@@ -85,6 +108,7 @@ export function InvoiceForm({
       .filter((l) => l.productId)
       .map((l) => ({
         productId: l.productId,
+        unit: l.unit,
         qty: Number(l.qty) || 0,
         freeQty: Number(l.freeQty) || 0,
         rate: Number(l.rate) || 0,
@@ -140,9 +164,10 @@ export function InvoiceForm({
           <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
             <tr>
               <th className="px-2 py-3 pl-4">Product</th>
+              <th className="px-2 py-3">Unit</th>
               {!isSale && <th className="px-2 py-3">Batch</th>}
               {!isSale && <th className="px-2 py-3">Expiry</th>}
-              {!isSale && <th className="px-2 py-3">MRP ₹</th>}
+              {!isSale && <th className="px-2 py-3">MRP ₹ / pc</th>}
               <th className="px-2 py-3">Qty</th>
               <th className="px-2 py-3">Free</th>
               <th className="px-2 py-3">Rate ₹</th>
@@ -163,30 +188,66 @@ export function InvoiceForm({
                     gstRate: p.gstRate,
                   })
                 : null;
-              const short = isSale && p && (Number(l.qty) || 0) + (Number(l.freeQty) || 0) > p.stock;
+              const f = factor(p, l.unit);
+              const short = isSale && p && ((Number(l.qty) || 0) + (Number(l.freeQty) || 0)) * f > p.stock;
               return (
                 <tr key={l.key}>
                   <td className={`${cell} pl-4`}>
-                    <select
-                      className={`${small} min-w-56`}
+                    <Combobox
+                      className="min-w-64"
+                      inputClassName={small}
+                      allowCreate={false}
                       value={l.productId}
-                      onChange={(e) => {
-                        const np = productMap.get(e.target.value);
+                      onChange={(id) => {
+                        const np = productMap.get(id);
+                        if (!np) return update(l.key, { productId: "", unit: "" });
+                        // Companies bill in cartons; retailers usually buy loose.
+                        const unit = !isSale && np.caseUnit ? np.caseUnit : np.unit;
                         update(l.key, {
-                          productId: e.target.value,
-                          rate: isSale && np ? String(np.salePrice / 100) : l.rate,
+                          productId: id,
+                          unit,
+                          rate: isSale ? String((np.salePrice * factor(np, unit)) / 100) : l.rate,
                         });
                       }}
-                    >
-                      <option value="">Select product…</option>
-                      {products.map((pr) => (
-                        <option key={pr.id} value={pr.id}>
-                          {pr.name}
-                          {isSale ? ` (${pr.stock} in stock)` : ""}
-                        </option>
-                      ))}
-                    </select>
-                    {short && <div className="mt-1 text-xs text-rose-600">Only {p!.stock} in stock</div>}
+                      options={productOptions}
+                      placeholder="Search name or code…"
+                    />
+                    {short && (
+                      <div className="mt-1 text-xs text-rose-600">
+                        Only {p!.stock} {p!.unit} in stock
+                        {p!.caseUnit && ` (${Math.floor(p!.stock / p!.packSize)} ${p!.caseUnit})`}
+                      </div>
+                    )}
+                    {p && f > 1 && (
+                      <div className="mt-1 text-xs text-slate-500">
+                        1 {p.caseUnit} = {p.packSize} {p.unit}
+                      </div>
+                    )}
+                  </td>
+                  <td className={cell}>
+                    {p && p.caseUnit ? (
+                      <select
+                        className={`${small} w-20`}
+                        value={l.unit}
+                        onChange={(e) => {
+                          const nu = e.target.value;
+                          const ratio = factor(p, nu) / factor(p, l.unit);
+                          update(l.key, {
+                            unit: nu,
+                            rate: isSale
+                              ? String((p.salePrice * factor(p, nu)) / 100)
+                              : l.rate
+                                ? String(Math.round(Number(l.rate) * ratio * 100) / 100)
+                                : "",
+                          });
+                        }}
+                      >
+                        <option value={p.unit}>{p.unit}</option>
+                        <option value={p.caseUnit}>{p.caseUnit}</option>
+                      </select>
+                    ) : (
+                      <div className="pt-2 text-slate-500">{p?.unit}</div>
+                    )}
                   </td>
                   {!isSale && (
                     <>

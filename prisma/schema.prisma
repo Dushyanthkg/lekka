@@ -76,13 +76,15 @@ model Membership {
 model Product {
   id           String   @id @default(cuid())
   businessId   String
+  code         String? // distributor's own item code / SKU, unique per business
   name         String
   brand        String?
   category     String?
   hsn          String?
-  unit         String   @default("PCS")
-  packSize     Int      @default(1) // base units per case/box, e.g. 48 packets per carton
-  gstRate      Int      @default(18) // percent: 0, 5, 12, 18, 28
+  unit         String   @default("PCS") // base unit (GST UQC), stock is counted in this
+  caseUnit     String? // bigger unit, e.g. "CTN" or "BOX"
+  packSize     Int      @default(1) // base units per caseUnit, e.g. 48 packets per carton
+  gstRate      Int      @default(5) // percent: 0, 5, 18, 40 (12/28 kept for old bills)
   salePrice    Int // paise, per base unit, excluding GST (default selling rate)
   reorderLevel Int      @default(0)
   active       Boolean  @default(true)
@@ -94,6 +96,7 @@ model Product {
   moves    StockMovement[]
 
   @@unique([businessId, name])
+  @@unique([businessId, code])
   @@index([businessId])
 }
 
@@ -234,9 +237,11 @@ model InvoiceItem {
   invoiceId String
   productId String
   batchInfo String? // human-readable batch(es) used, e.g. "B12 x 40, B13 x 8"
-  qty       Int
-  freeQty   Int     @default(0) // scheme free goods (no charge, still moves stock)
-  rate      Int // paise per unit excl. GST
+  unit       String  @default("PCS") // unit the line was billed in (PCS, CTN…)
+  unitFactor Int     @default(1) // base units per billed unit; stock moved = (qty + freeQty) * unitFactor
+  qty       Int // in `unit`
+  freeQty   Int     @default(0) // scheme free goods (no charge, still moves stock), in `unit`
+  rate      Int // paise per `unit`, excl. GST
   discountPct Float @default(0)
   gstRate   Int
   taxable   Int
