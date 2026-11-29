@@ -16,6 +16,25 @@ pnpm dev
 
 Demo login (after seeding): `demo@lekka.test` / `demo12345`
 
+## Tests
+
+```bash
+createdb lekka_test           # once
+pnpm test
+```
+
+Tests run against `lekka_test`, never your real database. They cover GST maths, purchases,
+FEFO sales, cartons, cancelling, payments, stock adjustments, business isolation, login limits
+and password reset. **Run them before every push.**
+
+## Security
+
+- Login: 5 wrong passwords per email (or 30 per IP) in 15 minutes → blocked for 15 minutes.
+- Password reset: single-use link, expires in 30 minutes, only a hash is stored. Set
+  `RESEND_API_KEY` in production; locally the email is printed in the server log.
+- Changing or resetting a password logs that user out on every other device.
+- Removing a member from a business logs them out immediately.
+
 ## How it's built
 
 | Folder | What lives there |

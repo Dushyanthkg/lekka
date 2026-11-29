@@ -105,7 +105,9 @@ export function Combobox({
         placeholder={placeholder}
         className={inputClassName ?? inputClass}
         value={shown}
-        onFocus={() => setOpen(true)}
+        // Open on click/typing/arrow keys, not on focus: an auto-focused field would
+        // otherwise pop its list over the fields below and swallow clicks meant for them.
+        onClick={() => setOpen(true)}
         onBlur={() => {
           // Let clicks on options land first.
           setTimeout(() => {

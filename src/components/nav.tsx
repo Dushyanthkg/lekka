@@ -40,7 +40,9 @@ export function Nav({ business, user, logout }: { business: string; user: string
   const footer = (
     <div className="border-t border-slate-800 pt-4 text-sm">
       <div className="truncate font-medium text-white">{business}</div>
-      <div className="truncate text-slate-400">{user}</div>
+      <Link href="/account" onClick={() => setOpen(false)} className="block truncate text-slate-400 hover:text-white">
+        {user} · Account
+      </Link>
       <form action={logout}>
         <button className="mt-2 text-xs text-slate-400 hover:text-white">Log out</button>
       </form>

@@ -13,6 +13,7 @@ export type Session = {
   businessId: string;
   role: "OWNER" | "ADMIN" | "STAFF";
   name: string;
+  iat?: number; // issued-at (seconds), set by the JWT library
 };
 
 function key() {
@@ -21,8 +22,8 @@ function key() {
   return new TextEncoder().encode(s);
 }
 
-export async function encodeSession(s: Session) {
-  return new SignJWT(s)
+export async function encodeSession({ userId, businessId, role, name }: Session) {
+  return new SignJWT({ userId, businessId, role, name })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(`${MAX_AGE}s`)
@@ -61,18 +62,31 @@ export const getSession = cache(async () => {
 });
 
 /**
+ * Checks the cookie still matches the database: the user is still a member of the
+ * business, and the password hasn't been changed since this session was issued.
+ * Returns the current role, or null if the session must be thrown away.
+ */
+export async function currentRole(s: Session): Promise<Session["role"] | null> {
+  const m = await db.membership.findUnique({
+    where: { userId_businessId: { userId: s.userId, businessId: s.businessId } },
+    select: { role: true, user: { select: { passwordChangedAt: true } } },
+  });
+  if (!m) return null;
+  const changed = m.user.passwordChangedAt;
+  if (changed && (s.iat ?? 0) < Math.floor(changed.getTime() / 1000)) return null;
+  return m.role;
+}
+
+/**
  * Call at the top of every page and server action that touches business data.
  * The returned businessId is the ONLY tenant id you may use in queries.
  */
 export const requireSession = cache(async (): Promise<Session> => {
   const s = await getSession();
   if (!s) redirect("/login");
-  // The cookie alone isn't enough: the user may have been removed from the business
-  // (or the business deleted) since they logged in. Role is re-read so changes apply at once.
-  const m = await db.membership.findUnique({
-    where: { userId_businessId: { userId: s.userId, businessId: s.businessId } },
-    select: { role: true },
-  });
-  if (!m) redirect("/logout");
-  return { ...s, role: m.role };
+  // The cookie alone isn't enough: the user may have been removed from the business,
+  // or changed their password elsewhere. Role is re-read so changes apply at once.
+  const role = await currentRole(s);
+  if (!role) redirect("/logout");
+  return { ...s, role };
 });

@@ -2,12 +2,14 @@
 
 import { useActionState, useMemo, useState } from "react";
 import type { FormState } from "@/app/actions/auth";
-import { createProduct } from "@/app/actions/data";
+import { createProduct, updateProduct } from "@/app/actions/data";
 import { BRANDS, CATALOGUE, CATEGORIES, GST_CHOICES, UNITS, categoryDefaults } from "@/lib/catalogue";
+import { findSimilar } from "@/lib/names";
 import { Combobox, type ComboOption } from "./combobox";
 import { Button, Card, ErrorNote, Field, Input, Select } from "./ui";
 
 type Existing = { names: string[]; brands: string[]; categories: string[] };
+export type ProductValues = typeof blank;
 
 const blank = {
   code: "",
@@ -63,29 +65,65 @@ export function ProductForm({ existing }: { existing: Existing }) {
   );
 }
 
+export function EditProductForm({
+  productId,
+  initial,
+  existing,
+  unitLocked,
+}: {
+  productId: string;
+  initial: ProductValues;
+  existing: Existing;
+  unitLocked: boolean;
+}) {
+  const [state, action, pending] = useActionState(updateProduct.bind(null, productId), undefined);
+  return (
+    <Card className="p-5">
+      <ErrorNote error={state?.error} />
+      <ProductFields
+        existing={{ ...existing, names: existing.names.filter((n) => n.toLowerCase() !== initial.name.toLowerCase()) }}
+        action={action}
+        pending={pending}
+        initial={initial}
+        unitLocked={unitLocked}
+        submitLabel="Save changes"
+      />
+    </Card>
+  );
+}
+
 function ProductFields({
   existing,
   action,
   pending,
+  initial = blank,
+  unitLocked = false,
+  submitLabel = "Save product",
 }: {
   existing: Existing;
   action: (fd: FormData) => void;
   pending: boolean;
+  initial?: ProductValues;
+  unitLocked?: boolean;
+  submitLabel?: string;
 }) {
-  const [f, setF] = useState(blank);
+  const editing = initial !== blank;
+  const [f, setF] = useState(initial);
   const set = (patch: Partial<typeof blank>) => setF((x) => ({ ...x, ...patch }));
   const have = useMemo(() => new Set(existing.names.map((n) => n.toLowerCase())), [existing.names]);
 
   // Product name: catalogue suggestions the business doesn't have yet.
   const nameOptions: ComboOption[] = useMemo(
     () =>
-      CATALOGUE.filter((c) => !have.has(c.name.toLowerCase())).map((c) => ({
+      editing
+        ? []
+        : CATALOGUE.filter((c) => !have.has(c.name.toLowerCase())).map((c) => ({
         value: c.name,
         label: c.name,
         hint: c.brand,
         group: "Suggestions — pick to fill details",
       })),
-    [have],
+    [have, editing],
   );
 
   // Brand / category: the business's own values first, then common ones.
@@ -103,6 +141,8 @@ function ProductFields({
   );
 
   const duplicate = f.name.trim() !== "" && have.has(f.name.trim().toLowerCase());
+  const brandHint = findSimilar(f.brand, brandOptions.map((o) => o.label));
+  const categoryHint = findSimilar(f.category, categoryOptions.map((o) => o.label));
   const unitLabel = (code: string) => UNITS.find((u) => u.code === code)?.label ?? code;
 
   function applyCategory(name: string) {
@@ -119,7 +159,7 @@ function ProductFields({
       ))}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Field label="Product name" className="sm:col-span-2" hint={duplicate ? undefined : "Type to search ready-made products, or type your own"}>
+        <Field label="Product name" className="sm:col-span-2" hint={duplicate || editing ? undefined : "Type to search ready-made products, or type your own"}>
           <Combobox
             value={f.name}
             onChange={(name) => set({ name })}
@@ -140,7 +180,7 @@ function ProductFields({
             options={nameOptions}
             placeholder="e.g. Lays Magic Masala 52g"
             required
-            autoFocus
+            autoFocus={!editing}
           />
           {duplicate && <span className="mt-1 block text-xs text-rose-600">You already have a product with this name.</span>}
         </Field>
@@ -149,6 +189,7 @@ function ProductFields({
         </Field>
         <Field label="Brand">
           <Combobox value={f.brand} onChange={(brand) => set({ brand })} options={brandOptions} placeholder="Choose or type" />
+          {brandHint && <DidYouMean value={brandHint} onUse={() => set({ brand: brandHint })} />}
         </Field>
 
         <Field label="Category" hint="Picking a category fills HSN and GST">
@@ -159,6 +200,7 @@ function ProductFields({
             options={categoryOptions}
             placeholder="Choose or type"
           />
+          {categoryHint && <DidYouMean value={categoryHint} onUse={() => applyCategory(categoryHint)} />}
         </Field>
         <Field label="HSN code" hint="Needed on GST invoices to businesses">
           <Input value={f.hsn} onChange={(e) => set({ hsn: e.target.value.replace(/\D/g, "").slice(0, 8) })} inputMode="numeric" placeholder="e.g. 1905" />
@@ -180,8 +222,11 @@ function ProductFields({
       <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
         <div className="mb-3 text-sm font-medium text-slate-700">Units</div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Sell / count in" hint="Stock is counted in this unit">
-            <Select value={f.unit} onChange={(e) => set({ unit: e.target.value })}>
+          <Field
+            label="Sell / count in"
+            hint={unitLocked ? "Locked: existing stock is counted in this unit" : "Stock is counted in this unit"}
+          >
+            <Select value={f.unit} disabled={unitLocked} onChange={(e) => set({ unit: e.target.value })}>
               {UNITS.map((u) => (
                 <option key={u.code} value={u.code}>
                   {u.code} — {u.label}
@@ -216,7 +261,24 @@ function ProductFields({
         )}
       </div>
 
-      <Button disabled={pending || duplicate}>{pending ? "Saving…" : "Save product"}</Button>
+      {editing && (
+        <p className="text-xs text-slate-500">
+          Changes apply to new bills only. Bills already made keep the rate, GST and units they were saved with.
+        </p>
+      )}
+      <Button disabled={pending || duplicate}>{pending ? "Saving…" : submitLabel}</Button>
     </form>
+  );
+}
+
+function DidYouMean({ value, onUse }: { value: string; onUse: () => void }) {
+  return (
+    <span className="mt-1 block text-xs text-amber-700">
+      Did you mean{" "}
+      <button type="button" onClick={onUse} className="font-semibold underline">
+        {value}
+      </button>
+      ? Using the same name keeps reports together.
+    </span>
   );
 }

@@ -374,7 +374,11 @@ async function loadContext(
   ]);
   if (!party) throw new BusinessError("Choose a party.");
   const products = new Map(productRows.map((p) => [p.id, p]));
-  for (const l of lines) if (!products.has(l.productId)) throw new BusinessError("Unknown product.");
+  for (const l of lines) {
+    const p = products.get(l.productId);
+    if (!p) throw new BusinessError("Unknown product.");
+    if (!p.active) throw new BusinessError(`${p.name} is marked "stopped selling". Turn it back on in Products first.`);
+  }
   return { business, party, products };
 }
 

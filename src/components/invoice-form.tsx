@@ -98,6 +98,24 @@ export function InvoiceForm({
   const update = (key: number, patch: Partial<Line>) =>
     setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  function changeUnit(l: Line, p: Product, nu: string) {
+    const ratio = factor(p, nu) / factor(p, l.unit);
+    update(l.key, {
+      unit: nu,
+      rate: isSale
+        ? String((p.salePrice * factor(p, nu)) / 100)
+        : l.rate
+          ? String(Math.round(Number(l.rate) * ratio * 100) / 100)
+          : "",
+    });
+  }
+
+  // A purchase line in cartons where the carton count is at least the pack size
+  // (e.g. 48 CTN of a 48-pack) is very often loose units typed in the wrong unit.
+  const looksLikeLoose = (l: Line, p: Product | undefined) =>
+    !isSale && !!p?.caseUnit && l.unit === p.caseUnit && (Number(l.qty) || 0) >= p.packSize;
+  const suspicious = lines.filter((l) => looksLikeLoose(l, productMap.get(l.productId)));
+
   const payload = JSON.stringify({
     partyId,
     number,
@@ -121,7 +139,21 @@ export function InvoiceForm({
   const small = `${inputClass} px-2`;
 
   return (
-    <form action={action} className="space-y-6">
+    <form
+      action={action}
+      onSubmit={(e) => {
+        if (suspicious.length === 0) return;
+        const list = suspicious
+          .map((l) => {
+            const p = productMap.get(l.productId)!;
+            return `• ${p.name}: ${l.qty} ${p.caseUnit} = ${(Number(l.qty) * p.packSize).toLocaleString("en-IN")} ${p.unit}`;
+          })
+          .join("\n");
+        if (!window.confirm(`Please check these quantities:\n\n${list}\n\nAre these really cartons? Press OK to save, Cancel to fix.`))
+          e.preventDefault();
+      }}
+      className="space-y-6"
+    >
       <input type="hidden" name="payload" value={payload} />
       <ErrorNote error={state?.error} />
 
@@ -229,18 +261,7 @@ export function InvoiceForm({
                       <select
                         className={`${small} w-20`}
                         value={l.unit}
-                        onChange={(e) => {
-                          const nu = e.target.value;
-                          const ratio = factor(p, nu) / factor(p, l.unit);
-                          update(l.key, {
-                            unit: nu,
-                            rate: isSale
-                              ? String((p.salePrice * factor(p, nu)) / 100)
-                              : l.rate
-                                ? String(Math.round(Number(l.rate) * ratio * 100) / 100)
-                                : "",
-                          });
-                        }}
+                        onChange={(e) => changeUnit(l, p, e.target.value)}
                       >
                         <option value={p.unit}>{p.unit}</option>
                         <option value={p.caseUnit}>{p.caseUnit}</option>
@@ -263,7 +284,30 @@ export function InvoiceForm({
                     </>
                   )}
                   <td className={cell}>
-                    <input type="number" min="0" className={`${small} w-20`} value={l.qty} onChange={(e) => update(l.key, { qty: e.target.value })} />
+                    <input
+                      type="number"
+                      min="0"
+                      className={`${small} w-20 ${looksLikeLoose(l, p) ? "border-amber-400 ring-1 ring-amber-300" : ""}`}
+                      value={l.qty}
+                      onChange={(e) => update(l.key, { qty: e.target.value })}
+                    />
+                    {p && f > 1 && Number(l.qty) > 0 && (
+                      <div className="mt-1 whitespace-nowrap text-xs font-medium text-slate-600">
+                        = {((Number(l.qty) || 0) * f).toLocaleString("en-IN")} {p.unit}
+                      </div>
+                    )}
+                    {p && looksLikeLoose(l, p) && (
+                      <div className="mt-1 w-44 rounded-md bg-amber-50 p-2 text-xs text-amber-800">
+                        {l.qty} {p.caseUnit} is a lot. Did you mean {l.qty} {p.unit}?
+                        <button
+                          type="button"
+                          onClick={() => changeUnit(l, p, p.unit)}
+                          className="mt-1 block font-semibold text-amber-900 underline"
+                        >
+                          Change to {p.unit}
+                        </button>
+                      </div>
+                    )}
                   </td>
                   <td className={cell}>
                     <input type="number" min="0" className={`${small} w-16`} value={l.freeQty} onChange={(e) => update(l.key, { freeQty: e.target.value })} title="Scheme free goods" />

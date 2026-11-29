@@ -1,10 +1,14 @@
 "use server";
 
 import bcrypt from "bcryptjs";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { clientIp, isRateLimited, recordAttempt } from "@/lib/auth-guard";
 import { db } from "@/lib/db";
-import { createSession, destroySession } from "@/lib/session";
+import { sendEmail } from "@/lib/email";
+import { RESET_TTL_MIN, createResetToken, resetPasswordWithToken } from "@/lib/password-reset";
+import { createSession, destroySession, requireSession } from "@/lib/session";
 
 export type FormState = { error?: string; ok?: boolean } | undefined;
 
@@ -46,16 +50,29 @@ export async function signup(_: FormState, form: FormData): Promise<FormState> {
   redirect("/dashboard");
 }
 
+// Compared against when the email doesn't exist, so both cases take the same time
+// (otherwise response time would reveal which emails have accounts).
+const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
+
+const TOO_MANY = "Too many attempts. Please wait 15 minutes and try again, or reset your password.";
+
 export async function login(_: FormState, form: FormData): Promise<FormState> {
   const email = String(form.get("email") ?? "").trim().toLowerCase();
   const password = String(form.get("password") ?? "");
+  const ip = await clientIp();
+
+  if (await isRateLimited("LOGIN", email, ip)) return { error: TOO_MANY };
 
   const user = await db.user.findUnique({
     where: { email },
     include: { memberships: { take: 1, orderBy: { id: "asc" } } },
   });
-  const ok = user && (await bcrypt.compare(password, user.passwordHash));
-  if (!ok || !user.memberships[0]) return { error: "Wrong email or password." };
+  const ok = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  if (!user || !ok || !user.memberships[0]) {
+    await recordAttempt("LOGIN", email, ip, false);
+    return { error: "Wrong email or password." };
+  }
+  await recordAttempt("LOGIN", email, ip, true);
 
   const m = user.memberships[0];
   await createSession({ userId: user.id, businessId: m.businessId, role: m.role, name: user.name });
@@ -65,4 +82,73 @@ export async function login(_: FormState, form: FormData): Promise<FormState> {
 export async function logout() {
   await destroySession();
   redirect("/login");
+}
+
+// ─── Passwords ──────────────────────────────────────────────────
+
+const newPassword = z
+  .object({
+    password: z.string().min(8, "Password must be at least 8 characters").max(200),
+    confirm: z.string(),
+  })
+  .refine((d) => d.password === d.confirm, "The two passwords don't match");
+
+async function appOrigin() {
+  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, "");
+  const h = await headers();
+  const host = h.get("host") ?? "localhost:3000";
+  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
+  return `${proto}://${host}`;
+}
+
+/** Always gives the same answer, so nobody can use this form to check which emails exist. */
+export async function requestPasswordReset(_: FormState, form: FormData): Promise<FormState> {
+  const parsed = z.string().trim().toLowerCase().email("Enter a valid email").safeParse(form.get("email"));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const email = parsed.data;
+  const ip = await clientIp();
+
+  if (await isRateLimited("RESET_REQUEST", email, ip))
+    return { error: "Too many reset requests. Please try again in an hour." };
+  await recordAttempt("RESET_REQUEST", email, ip, true);
+
+  const user = await db.user.findUnique({ where: { email }, select: { id: true, name: true } });
+  if (user) {
+    const token = await createResetToken(user.id);
+    const link = `${await appOrigin()}/reset-password?token=${token}`;
+    await sendEmail({
+      to: email,
+      subject: "Reset your Lekka password",
+      text:
+        `Hi ${user.name},\n\nOpen this link to set a new password. It works once and expires in ${RESET_TTL_MIN} minutes:\n\n${link}\n\n` +
+        "If you didn't ask for this, ignore this email. Your password won't change.",
+    });
+  }
+  return { ok: true };
+}
+
+export async function resetPassword(_: FormState, form: FormData): Promise<FormState> {
+  const parsed = newPassword.safeParse(Object.fromEntries(form));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const ok = await resetPasswordWithToken(String(form.get("token") ?? ""), parsed.data.password);
+  if (!ok) return { error: "This reset link has expired or was already used. Ask for a new one." };
+  redirect("/login?reset=1");
+}
+
+/** For a logged-in user. Signs out every other device, keeps this one logged in. */
+export async function changePassword(_: FormState, form: FormData): Promise<FormState> {
+  const s = await requireSession();
+  const parsed = newPassword.safeParse(Object.fromEntries(form));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const user = await db.user.findUniqueOrThrow({ where: { id: s.userId } });
+  if (!(await bcrypt.compare(String(form.get("current") ?? ""), user.passwordHash)))
+    return { error: "Your current password is wrong." };
+
+  const now = new Date();
+  await db.user.update({
+    where: { id: s.userId },
+    data: { passwordHash: await bcrypt.hash(parsed.data.password, 10), passwordChangedAt: now },
+  });
+  await createSession(s); // fresh issued-at, so this device stays logged in
+  return { ok: true };
 }

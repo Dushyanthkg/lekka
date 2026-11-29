@@ -45,8 +45,11 @@ model User {
   name         String
   email        String       @unique
   passwordHash String
+  // Sessions issued before this moment are rejected (set on password change/reset).
+  passwordChangedAt DateTime?
   createdAt    DateTime     @default(now())
   memberships  Membership[]
+  resetTokens  PasswordResetToken[]
 
   stockMoves        StockMovement[] @relation("MoveBy")
   ledgerEntries     LedgerEntry[]   @relation("LedgerBy")
@@ -69,6 +72,39 @@ model Membership {
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([userId, businessId])
+}
+
+// ─── Auth safety ────────────────────────────────────────────────
+
+enum AuthAttemptKind {
+  LOGIN
+  RESET_REQUEST
+}
+
+// Used to slow down password guessing. Old rows can be deleted any time.
+model AuthAttempt {
+  id        String          @id @default(cuid())
+  kind      AuthAttemptKind
+  email     String
+  ip        String
+  success   Boolean
+  createdAt DateTime        @default(now())
+
+  @@index([kind, email, createdAt])
+  @@index([kind, ip, createdAt])
+}
+
+// Only a SHA-256 hash of the token is stored; the token itself is only in the email.
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
 }
 
 // ─── Catalogue & stock ──────────────────────────────────────────
