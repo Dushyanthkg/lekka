@@ -5,7 +5,8 @@ import { savePurchase, saveSale } from "@/app/actions/data";
 import { calcInvoice, calcLine } from "@/lib/gst";
 import { formatINR, toPaise } from "@/lib/money";
 import { Combobox, type ComboOption } from "./combobox";
-import { Button, Card, ErrorNote, Field, Input, Select, inputClass } from "./ui";
+import { QuickPartyForm } from "./quick-party-form";
+import { Button, Card, ErrorNote, Field, Input, inputClass } from "./ui";
 
 type Product = {
   id: string;
@@ -80,7 +81,11 @@ export function InvoiceForm({
     [products, isSale],
   );
   const factor = (p: Product | undefined, unit: string) => (p && p.caseUnit && unit === p.caseUnit ? p.packSize : 1);
-  const party = parties.find((p) => p.id === partyId);
+  // Parties added from this bill join the list without reloading the page.
+  const [partyList, setPartyList] = useState(parties);
+  const [addingParty, setAddingParty] = useState<string | null>(null);
+  const partyOptions: ComboOption[] = useMemo(() => partyList.map((p) => ({ value: p.id, label: p.name })), [partyList]);
+  const party = partyList.find((p) => p.id === partyId);
   const interState = !!party?.stateCode && party.stateCode !== businessState;
 
   const calc = lines
@@ -159,16 +164,29 @@ export function InvoiceForm({
 
       <Card className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
         <Field label={isSale ? "Customer" : "Supplier"} className="sm:col-span-2">
-          <Select value={partyId} onChange={(e) => setPartyId(e.target.value)} required>
-            <option value="" disabled>
-              Choose…
-            </option>
-            {parties.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </Select>
+          <Combobox
+            allowCreate={false}
+            value={partyId}
+            onChange={setPartyId}
+            options={partyOptions}
+            placeholder={isSale ? "Search customer…" : "Search supplier…"}
+            onCreate={(text) => setAddingParty(text)}
+            createLabel={(t) => (t ? `+ Add new ${isSale ? "customer" : "supplier"} “${t}”` : `+ Add new ${isSale ? "customer" : "supplier"}`)}
+            required
+          />
+          {addingParty !== null && (
+            <QuickPartyForm
+              type={isSale ? "CUSTOMER" : "SUPPLIER"}
+              initialName={addingParty}
+              defaultState={businessState}
+              onCancel={() => setAddingParty(null)}
+              onCreated={(p) => {
+                setPartyList((ls) => [...ls, p].sort((a, b) => a.name.localeCompare(b.name)));
+                setPartyId(p.id);
+                setAddingParty(null);
+              }}
+            />
+          )}
           {party && (
             <span className="mt-1 block text-xs text-slate-500">
               {party.balance > 0

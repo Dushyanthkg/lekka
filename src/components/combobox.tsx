@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { inputClass } from "./ui";
 
 export type ComboOption = {
@@ -14,6 +15,9 @@ export type ComboOption = {
  * Type-to-search dropdown.
  * - allowCreate: typed text that isn't in the list is accepted as a new value ("+ Add …").
  * - Without allowCreate the user must pick an option (used for choosing products on a bill).
+ *   Pass onCreate to still offer "+ Add new …", handled by the parent (e.g. a quick-add form).
+ * The list is rendered in a portal with fixed position, so it floats above cards and tables
+ * that clip their content (overflow) instead of being cut off.
  */
 export function Combobox({
   name,
@@ -28,6 +32,8 @@ export function Combobox({
   inputClassName,
   maxResults = 50,
   autoFocus,
+  onCreate,
+  createLabel = (t) => (t ? `+ Add “${t}”` : "+ Add new"),
 }: {
   name?: string;
   value: string;
@@ -41,6 +47,8 @@ export function Combobox({
   inputClassName?: string;
   maxResults?: number;
   autoFocus?: boolean;
+  onCreate?: (text: string) => void;
+  createLabel?: (text: string) => string;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -50,6 +58,37 @@ export function Combobox({
   const [text, setText] = useState<string | null>(null);
   const shown = text ?? (allowCreate ? value : (selected?.label ?? ""));
   const listRef = useRef<HTMLUListElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [pos, setPos] = useState<CSSProperties | null>(null);
+
+  // Place the floating list under the input (or above it when there's no room below).
+  const place = useCallback(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom;
+    const up = below < 240 && r.top > below;
+    const maxHeight = Math.min(288, (up ? r.top : below) - 12);
+    setPos({
+      position: "fixed",
+      left: Math.max(8, Math.min(r.left, window.innerWidth - Math.max(r.width, 288) - 8)),
+      width: Math.max(r.width, 288),
+      maxHeight,
+      ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
+    });
+  }, []);
+  useLayoutEffect(() => {
+    if (open) place();
+  }, [open, place]);
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, place]);
 
   const filtered = useMemo(() => {
     const q = shown.trim().toLowerCase();
@@ -66,7 +105,7 @@ export function Combobox({
   }, [options, shown, text, value, maxResults]);
 
   const exact = options.some((o) => o.label.toLowerCase() === shown.trim().toLowerCase());
-  const canCreate = allowCreate && shown.trim() !== "" && !exact;
+  const canCreate = onCreate ? !exact || !shown.trim() : allowCreate && shown.trim() !== "" && !exact;
   const total = filtered.length + (canCreate ? 1 : 0);
 
   function pick(o: ComboOption) {
@@ -77,7 +116,8 @@ export function Combobox({
   }
 
   function create() {
-    onChange(shown.trim());
+    if (onCreate) onCreate(shown.trim());
+    else onChange(shown.trim());
     setText(null);
     setOpen(false);
   }
@@ -95,6 +135,7 @@ export function Combobox({
     <div className={`relative ${className ?? ""}`}>
       {name && <input type="hidden" name={name} value={value} />}
       <input
+        ref={inputRef}
         role="combobox"
         aria-expanded={open}
         aria-controls={`${id}-list`}
@@ -144,12 +185,13 @@ export function Combobox({
           }
         }}
       />
-      {open && total > 0 && (
+      {open && total > 0 && pos && createPortal(
         <ul
           id={`${id}-list`}
           ref={listRef}
           role="listbox"
-          className="absolute z-40 mt-1 max-h-72 w-full min-w-72 overflow-auto rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-lg"
+          style={pos}
+          className="z-50 overflow-auto rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-lg"
         >
           {filtered.map((o, i) => {
             const heading = o.group && o.group !== filtered[i - 1]?.group ? o.group : null;
@@ -188,11 +230,12 @@ export function Combobox({
                   active === filtered.length ? "bg-emerald-50" : ""
                 }`}
               >
-                + Add &ldquo;{shown.trim()}&rdquo;
+                {createLabel(shown.trim())}
               </button>
             </li>
           )}
-        </ul>
+        </ul>,
+        document.body,
       )}
     </div>
   );

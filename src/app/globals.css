@@ -14,3 +14,14 @@ body {
   .no-print { display: none !important; }
   body { background: white; }
 }
+
+/* No up/down arrow buttons on number inputs (they're easy to click by mistake). */
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}

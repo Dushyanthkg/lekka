@@ -7,6 +7,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { GST_ALLOWED } from "@/lib/catalogue";
 import { toPaise } from "@/lib/money";
+import { quickCreateParty } from "@/lib/parties";
 import { canonicalLabel, renameLabelRecord, setProductActiveRecord, updateProductRecord } from "@/lib/products";
 import { requireSession } from "@/lib/session";
 import { BusinessError, cancelInvoice, createPurchase, createSale } from "@/lib/services/invoices";
@@ -188,6 +189,32 @@ const saleSchema = z.object({
   allowOverCredit: z.boolean().optional(),
   lines: z.array(z.object(lineBase)).min(1, "Add at least one item"),
 });
+
+const quickPartySchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(120),
+  type: z.enum(["CUSTOMER", "SUPPLIER"]),
+  phone: z.string().trim().max(20).optional(),
+  gstin: z.string().trim().max(15).optional(),
+  stateCode: z.string().trim().max(2).optional(),
+});
+
+export type QuickPartyResult =
+  | { error: string; party?: undefined }
+  | { error?: undefined; party: { id: string; name: string; stateCode: string | null; balance: number; creditLimit: number } };
+
+/** Used by the "+ Add new supplier/customer" form on a bill. */
+export async function quickAddParty(input: unknown): Promise<QuickPartyResult> {
+  const s = await requireSession();
+  const parsed = quickPartySchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  try {
+    const p = await quickCreateParty(s, parsed.data);
+    revalidatePath("/parties");
+    return { party: { id: p.id, name: p.name, stateCode: p.stateCode, balance: 0, creditLimit: 0 } };
+  } catch (e) {
+    return { error: friendly(e)?.error ?? "Something went wrong." };
+  }
+}
 
 export async function saveSale(_: FormState, form: FormData): Promise<FormState> {
   const s = await requireSession();
