@@ -98,9 +98,9 @@ export default async function PartyPage({ params }: PageProps<"/parties/[id]">) 
           <tr key={e.id}>
             <td className="px-4 py-3 whitespace-nowrap">{formatDate(e.date)}</td>
             <td className="px-4 py-3">
-              {e.refId && (e.type === "SALE" || e.type === "PURCHASE") ? (
+              {e.refId && (e.type === "SALE" || e.type === "PURCHASE" || e.type === "SALE_RETURN") ? (
                 <Link
-                  href={`/${e.type === "SALE" ? "sales" : "purchases"}/${e.refId}`}
+                  href={`/${e.type === "SALE" ? "sales" : e.type === "SALE_RETURN" ? "returns" : "purchases"}/${e.refId}`}
                   className="text-emerald-700 hover:underline"
                 >
                   {e.narration}

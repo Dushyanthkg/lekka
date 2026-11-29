@@ -185,7 +185,7 @@ export async function createSale(
       data: { nextSaleNo: { increment: 1 } },
       select: { nextSaleNo: true },
     });
-    const number = `INV-${String(biz.nextSaleNo - 1).padStart(5, "0")}`;
+    const number = `${business.invoicePrefix}${String(biz.nextSaleNo - 1).padStart(5, "0")}`;
     const date = new Date(input.date);
 
     const invoice = await tx.invoice.create({
@@ -294,23 +294,34 @@ export async function cancelInvoice(s: Session, invoiceId: string, reason: strin
     if (!inv) throw new BusinessError("Bill not found.");
     if (inv.status === "CANCELLED") throw new BusinessError("This bill is already cancelled.");
 
-    const label = inv.kind === "SALE" ? `Sales invoice ${inv.number}` : `Purchase bill ${inv.number}`;
-    const original = inv.moves.filter((m) => m.type === "SALE" || m.type === "PURCHASE");
+    const label =
+      inv.kind === "SALE" ? `Sales invoice ${inv.number}` : inv.kind === "SALE_RETURN" ? `Credit note ${inv.number}` : `Purchase bill ${inv.number}`;
+    // Every movement this bill made (a credit note can have RETURN_IN + write-off ADJUSTMENT rows).
+    const original = inv.moves.filter((m) => m.type !== "CANCELLATION");
 
-    if (inv.kind === "PURCHASE") {
-      // Stock from this bill must still be in the godown to send it back.
-      const batchIds = [...new Set(original.map((m) => m.batchId))];
+    if (inv.kind === "SALE") {
+      const openReturns = await tx.invoice.count({ where: { returnOfId: inv.id, status: "ACTIVE" } });
+      if (openReturns)
+        throw new BusinessError("This invoice has goods returned against it. Cancel those credit notes first.");
+    }
+
+    // Where this bill ADDED stock, that stock must still be in the godown to take it back out.
+    const net = new Map<string, number>();
+    for (const m of original) net.set(m.batchId, (net.get(m.batchId) ?? 0) + m.qty);
+    const adding = [...net].filter(([, q]) => q > 0);
+    if (adding.length) {
+      const batchIds = adding.map(([id]) => id);
       await tx.$queryRaw`SELECT id FROM "Batch" WHERE id = ANY(${batchIds}) FOR UPDATE`;
       const batches = await tx.batch.findMany({
         where: { id: { in: batchIds } },
         include: { product: { select: { name: true } } },
       });
       const byId = new Map(batches.map((b) => [b.id, b]));
-      for (const m of original) {
-        const b = byId.get(m.batchId)!;
-        if (b.qtyOnHand < m.qty)
+      for (const [batchId, q] of adding) {
+        const b = byId.get(batchId)!;
+        if (b.qtyOnHand < q)
           throw new BusinessError(
-            `Can't cancel: ${m.qty - b.qtyOnHand} of ${b.product.name} (batch ${b.batchNo}) from this bill ` +
+            `Can't cancel: ${q - b.qtyOnHand} of ${b.product.name} (batch ${b.batchNo}) from this bill ` +
               `has already been sold. Cancel those sales first, or use a stock adjustment instead.`,
           );
       }
@@ -338,8 +349,8 @@ export async function cancelInvoice(s: Session, invoiceId: string, reason: strin
         partyId: inv.partyId,
         date: new Date(),
         type: "CANCELLATION",
-        // Opposite side of the original entry.
-        debit: inv.kind === "PURCHASE" ? inv.total : 0,
+        // Opposite side of the original entry (sales debit the customer; purchases and credit notes credit).
+        debit: inv.kind === "SALE" ? 0 : inv.total,
         credit: inv.kind === "SALE" ? inv.total : 0,
         refId: inv.id,
         narration: `Cancelled ${label} — ${reason.trim()}`,

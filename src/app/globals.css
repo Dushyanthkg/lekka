@@ -10,9 +10,19 @@ body {
   color: #0f172a;
 }
 
+@page {
+  size: A4;
+  margin: 12mm;
+}
+
 @media print {
   .no-print { display: none !important; }
   body { background: white; }
+  /* Drop the app chrome so the invoice uses the whole page. */
+  main { margin: 0 !important; padding: 0 !important; }
+  main > div { max-width: none !important; }
+  .invoice-sheet { font-size: 11px; }
+  .invoice-sheet tr { break-inside: avoid; }
 }
 
 /* No up/down arrow buttons on number inputs (they're easy to click by mistake). */

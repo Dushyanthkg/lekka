@@ -9,7 +9,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const business = await db.business.findUnique({ where: { id: s.businessId }, select: { name: true } });
   return (
     <div className="min-h-screen">
-      <Nav business={business?.name ?? ""} user={s.name} logout={logout} />
+      <Nav business={business?.name ?? ""} user={s.name} logout={logout} isManager={s.role !== "STAFF"} />
       <main className="px-4 py-6 lg:ml-60 lg:px-8 lg:py-8">
         <div className="mx-auto max-w-6xl">
           {s.verifyBy && (

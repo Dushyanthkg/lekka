@@ -27,10 +27,21 @@ model Business {
   stateCode   String // 2-digit GST state code, e.g. "36" Telangana. Decides CGST+SGST vs IGST.
   address     String?
   phone       String?
+  email       String?
   nextSaleNo  Int      @default(1)
+  nextReturnNo Int     @default(1)
+  invoicePrefix    String @default("INV-") // e.g. "SLD/26-27/"
+  creditNotePrefix String @default("CN-")
+  // Printed on invoices
+  bankName     String?
+  bankAccount  String?
+  bankIfsc     String?
+  upiId        String?
+  invoiceTerms String?
   createdAt   DateTime @default(now())
 
   members        Membership[]
+  invites        Invite[]
   products       Product[]
   batches        Batch[]
   parties        Party[]
@@ -75,6 +86,23 @@ model Membership {
   business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@unique([userId, businessId])
+}
+
+// An emailed link to join a business. Only a hash of the token is stored.
+model Invite {
+  id          String    @id @default(cuid())
+  businessId  String
+  email       String
+  role        Role
+  tokenHash   String    @unique
+  invitedById String
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  business    Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, email])
 }
 
 // ─── Auth safety ────────────────────────────────────────────────
@@ -178,6 +206,7 @@ enum StockMoveType {
   SALE
   ADJUSTMENT
   CANCELLATION // reverses the movements of a cancelled purchase or sale
+  RETURN_IN // goods a customer sent back (sales return / credit note)
 }
 
 enum AdjustmentReason {
@@ -244,6 +273,7 @@ model Party {
 enum InvoiceKind {
   SALE
   PURCHASE
+  SALE_RETURN // credit note: customer returns goods from a sale
 }
 
 enum DocStatus {
@@ -273,8 +303,12 @@ model Invoice {
   cancelledAt   DateTime?
   cancelledById String?
   cancelReason  String?
+  // For SALE_RETURN: the sale the goods came from.
+  returnOfId    String?
 
   business    Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  returnOf    Invoice?        @relation("Returns", fields: [returnOfId], references: [id])
+  returns     Invoice[]       @relation("Returns")
   party       Party           @relation(fields: [partyId], references: [id])
   items       InvoiceItem[]
   moves       StockMovement[]
@@ -301,6 +335,8 @@ model InvoiceItem {
   taxable   Int
   tax       Int
   amount    Int
+  // For credit-note lines: the sale line being returned.
+  returnOfItemId String?
 
   invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id])
@@ -348,6 +384,7 @@ enum LedgerType {
   PAYMENT_IN
   PAYMENT_OUT
   CANCELLATION // opposite entry for a cancelled bill or payment
+  SALE_RETURN // credit note: reduces what the customer owes
 }
 
 // Party balance = SUM(debit) - SUM(credit).

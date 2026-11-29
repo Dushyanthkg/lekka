@@ -63,12 +63,17 @@ Core rules:
 
 - [x] Cancel sales invoices, purchase bills and payments (reversing entries, reason + who + when)
 - [x] Stock adjustment against physical count, with reasons and history
-- [ ] Sales returns (partial) and expiry returns to supplier
-- [ ] Staff roles enforced per action; invite users; audit log
-- [ ] Business settings page (address, logo, invoice prefix, bank/UPI details on invoice)
+- [x] Sales returns / credit notes (partial, good vs damaged/expired)
+- [ ] Expiry returns to supplier (debit notes)
+- [x] Staff roles enforced per action; invite users by email; switch businesses
+- [ ] Audit log
+- [x] Business settings (address, GSTIN, invoice prefix, bank/UPI, terms) and printable A4 GST invoice
+- [ ] Logo on invoice
 - [ ] UPI QR / payment link on invoice; WhatsApp Business API for automatic reminders
 - [ ] Schemes engine (buy X get Y, slab discounts) applied automatically
-- [ ] GST reports (GSTR-1 export), e-invoice and e-way bill through a GST provider
-- [ ] Tests: Vitest for `gst.ts` and services; Playwright for the bill flow
+- [x] Monthly GST reports (GSTR-1 tables, HSN B2B/B2C, docs, purchases, 3B estimate) with CSV export
+- [ ] GSTR-1 JSON upload file, e-invoice and e-way bill through a GST provider
+- [x] Vitest suite for money, stock, returns, GST reports, team and auth
+- [ ] Playwright for the bill flow
 - [ ] Salesman mobile app (React Native / Expo) with offline orders
 - [ ] Postgres row-level security as a second safety net for tenancy

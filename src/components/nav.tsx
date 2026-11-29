@@ -7,6 +7,7 @@ import { useState } from "react";
 const LINKS = [
   { href: "/dashboard", label: "Dashboard", icon: "▦" },
   { href: "/sales", label: "Sales", icon: "↗" },
+  { href: "/returns", label: "Returns", icon: "↺" },
   { href: "/purchases", label: "Purchases", icon: "↙" },
   { href: "/payments", label: "Payments", icon: "₹" },
   { href: "/parties", label: "Parties & dues", icon: "☺" },
@@ -14,12 +15,20 @@ const LINKS = [
   { href: "/reports/stock", label: "Stock & expiry", icon: "⌛" },
 ];
 
-export function Nav({ business, user, logout }: { business: string; user: string; logout: () => void }) {
+export function Nav({ business, user, logout, isManager }: { business: string; user: string; logout: () => void; isManager: boolean }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const links = (
     <nav className="space-y-1">
-      {LINKS.map((l) => {
+      {[
+        ...LINKS,
+        ...(isManager
+          ? [
+              { href: "/reports/gst", label: "GST reports", icon: "%" },
+              { href: "/settings", label: "Settings", icon: "⚙" },
+            ]
+          : []),
+      ].map((l) => {
         const active = path === l.href || path.startsWith(l.href + "/");
         return (
           <Link

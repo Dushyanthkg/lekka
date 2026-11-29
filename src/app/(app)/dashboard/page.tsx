@@ -11,7 +11,7 @@ export default async function Dashboard() {
   const today = daysFromNow(0);
   const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
 
-  const [todaySales, monthSales, monthPurchases, received, balances, stock, products, expiring, recent, parties, value, profitRow] =
+  const [todaySales, monthSales, monthPurchases, received, balances, stock, products, expiring, recent, parties, value, profitRow, monthReturns, returnedCostRow] =
     await Promise.all([
       db.invoice.aggregate({ where: { businessId: b, kind: "SALE", status: "ACTIVE", date: { gte: today } }, _sum: { total: true }, _count: true }),
       db.invoice.aggregate({ where: { businessId: b, kind: "SALE", status: "ACTIVE", date: { gte: monthStart } }, _sum: { total: true, taxable: true } }),
@@ -30,6 +30,13 @@ export default async function Dashboard() {
         FROM "StockMovement" m JOIN "Batch" bt ON bt.id = m."batchId"
         JOIN "Invoice" i ON i.id = m."invoiceId"
         WHERE m."businessId" = ${b} AND m.type = 'SALE' AND i.status = 'ACTIVE' AND i.date >= ${monthStart}`,
+      db.invoice.aggregate({ where: { businessId: b, kind: "SALE_RETURN", status: "ACTIVE", date: { gte: monthStart } }, _sum: { total: true, taxable: true } }),
+      // Cost of goods that came back in resellable condition (net of write-offs).
+      db.$queryRaw<{ cost: bigint | null }[]>`
+        SELECT SUM(m.qty * bt."purchasePrice")::bigint AS cost
+        FROM "StockMovement" m JOIN "Batch" bt ON bt.id = m."batchId"
+        JOIN "Invoice" i ON i.id = m."invoiceId"
+        WHERE m."businessId" = ${b} AND i.kind = 'SALE_RETURN' AND i.status = 'ACTIVE' AND i.date >= ${monthStart}`,
     ]);
 
   let receivable = 0;
@@ -39,8 +46,10 @@ export default async function Dashboard() {
     else payable -= v;
   }
   const low = products.filter((p) => (stock.get(p.id) ?? 0) <= p.reorderLevel);
-  const cogs = Number(profitRow[0]?.cogs ?? 0);
-  const margin = (monthSales._sum.taxable ?? 0) - cogs;
+  // Returns: their value comes off sales; resellable goods' cost comes off COGS.
+  const cogs = Number(profitRow[0]?.cogs ?? 0) - Number(returnedCostRow[0]?.cost ?? 0);
+  const netMonthSales = (monthSales._sum.total ?? 0) - (monthReturns._sum.total ?? 0);
+  const margin = (monthSales._sum.taxable ?? 0) - (monthReturns._sum.taxable ?? 0) - cogs;
 
   const partyMap = new Map(parties.map((p) => [p.id, p]));
   const topDues = [...balances.entries()]
@@ -64,7 +73,11 @@ export default async function Dashboard() {
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label="Today's sales" value={formatINRShort(todaySales._sum.total ?? 0)} hint={`${todaySales._count} invoice(s)`} />
-        <Stat label="Sales this month" value={formatINRShort(monthSales._sum.total ?? 0)} hint={`Purchases ${formatINRShort(monthPurchases._sum.total ?? 0)}`} />
+        <Stat
+          label="Sales this month"
+          value={formatINRShort(netMonthSales)}
+          hint={`${monthReturns._sum.total ? `After returns ${formatINRShort(monthReturns._sum.total)} · ` : ""}Purchases ${formatINRShort(monthPurchases._sum.total ?? 0)}`}
+        />
         <Stat label="Gross margin (month)" value={formatINRShort(margin)} tone={margin >= 0 ? "good" : "bad"} hint="Sales value − cost of goods sold" />
         <Stat label="Collected this month" value={formatINRShort(received._sum.amount ?? 0)} href="/payments" />
         <Stat label="Customers owe you" value={formatINRShort(receivable)} tone="good" href="/parties?show=receivable" />

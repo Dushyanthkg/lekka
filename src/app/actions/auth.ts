@@ -10,6 +10,9 @@ import { sendEmail } from "@/lib/email";
 import { VERIFY_TTL_HOURS, createVerifyToken, verifyEmailWithToken } from "@/lib/email-verify";
 import { RESET_TTL_MIN, createResetToken, resetPasswordWithToken } from "@/lib/password-reset";
 import { createSession, destroySession, getSession, requireSession } from "@/lib/session";
+import { BusinessError } from "@/lib/services/invoices";
+import { INVITE_TTL_DAYS, acceptInvite, changeRole, createInvite, removeMember, revokeInvite } from "@/lib/team";
+import { revalidatePath } from "next/cache";
 
 export type FormState = { error?: string; ok?: boolean } | undefined;
 
@@ -193,4 +196,111 @@ export async function confirmEmail(_: FormState, form: FormData): Promise<FormSt
   if (!userId) return { error: "This link has expired or was already used. Log in and ask for a new one." };
   const session = await getSession();
   redirect(session?.userId === userId ? "/dashboard?verified=1" : "/login?verified=1");
+}
+
+// ─── Team ───────────────────────────────────────────────────────
+
+const roleEnum = z.enum(["OWNER", "ADMIN", "STAFF"]);
+const teamError = (e: unknown): FormState => {
+  if (e instanceof BusinessError) return { error: e.message };
+  console.error(e);
+  return { error: "Something went wrong. Please try again." };
+};
+
+export type InviteState = (FormState & { link?: string; email?: string }) | undefined;
+
+export async function inviteMember(_: InviteState, form: FormData): Promise<InviteState> {
+  const s = await requireSession();
+  const role = roleEnum.safeParse(form.get("role"));
+  if (!role.success) return { error: "Choose a role." };
+  try {
+    const { invite, token } = await createInvite(s, String(form.get("email") ?? ""), role.data);
+    const biz = await db.business.findUniqueOrThrow({ where: { id: s.businessId }, select: { name: true } });
+    const link = `${await appOrigin()}/invite?token=${token}`;
+    await sendEmail({
+      to: invite.email,
+      subject: `${s.name} invited you to ${biz.name} on Lekka`,
+      text:
+        `${s.name} has invited you to join ${biz.name} on Lekka as ${invite.role.toLowerCase()}.\n\n` +
+        `Open this link to join (valid for ${INVITE_TTL_DAYS} days):\n\n${link}\n`,
+    });
+    revalidatePath("/settings/team");
+    return { ok: true, link, email: invite.email };
+  } catch (e) {
+    return teamError(e);
+  }
+}
+
+export async function changeRoleAction(membershipId: string, role: string): Promise<FormState> {
+  const s = await requireSession();
+  const r = roleEnum.safeParse(role);
+  if (!r.success) return { error: "Choose a role." };
+  try {
+    await changeRole(s, membershipId, r.data);
+  } catch (e) {
+    return teamError(e);
+  }
+  revalidatePath("/settings/team");
+  return { ok: true };
+}
+
+export async function removeMemberAction(membershipId: string): Promise<FormState> {
+  const s = await requireSession();
+  try {
+    await removeMember(s, membershipId);
+  } catch (e) {
+    return teamError(e);
+  }
+  revalidatePath("/settings/team");
+  return { ok: true };
+}
+
+export async function revokeInviteAction(inviteId: string): Promise<FormState> {
+  const s = await requireSession();
+  try {
+    await revokeInvite(s, inviteId);
+  } catch (e) {
+    return teamError(e);
+  }
+  revalidatePath("/settings/team");
+  return { ok: true };
+}
+
+/** Accept an invite as the logged-in user, or with a password for an existing account, or by creating an account. */
+export async function acceptInviteAction(token: string, _: FormState, form: FormData): Promise<FormState> {
+  const mode = String(form.get("mode"));
+  try {
+    let result;
+    if (mode === "session") {
+      const session = await getSession();
+      if (!session) return { error: "Please log in first." };
+      result = await acceptInvite(token, { userId: session.userId });
+    } else if (mode === "login") {
+      const email = String(form.get("email") ?? "").toLowerCase();
+      const ip = await clientIp();
+      if (await isRateLimited("LOGIN", email, ip)) return { error: TOO_MANY };
+      const user = await db.user.findUnique({ where: { email } });
+      const ok = await bcrypt.compare(String(form.get("password") ?? ""), user?.passwordHash ?? DUMMY_HASH);
+      await recordAttempt("LOGIN", email, ip, !!(user && ok));
+      if (!user || !ok) return { error: "Wrong password." };
+      result = await acceptInvite(token, { userId: user.id });
+    } else {
+      const parsed = newPassword.safeParse(Object.fromEntries(form));
+      if (!parsed.success) return { error: parsed.error.issues[0].message };
+      result = await acceptInvite(token, { newUser: { name: String(form.get("name") ?? ""), password: parsed.data.password } });
+    }
+    await createSession({ userId: result.userId, businessId: result.businessId, role: result.role, name: result.name });
+  } catch (e) {
+    return teamError(e);
+  }
+  redirect("/dashboard?joined=1");
+}
+
+/** For people in more than one business. */
+export async function switchBusiness(businessId: string) {
+  const s = await requireSession();
+  const m = await db.membership.findUnique({ where: { userId_businessId: { userId: s.userId, businessId } } });
+  if (!m) return;
+  await createSession({ userId: s.userId, businessId, role: m.role, name: s.name });
+  redirect("/dashboard");
 }

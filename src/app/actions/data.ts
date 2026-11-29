@@ -7,11 +7,13 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { GST_ALLOWED } from "@/lib/catalogue";
 import { toPaise } from "@/lib/money";
+import { updateBusinessSettings } from "@/lib/business";
 import { quickCreateParty } from "@/lib/parties";
 import { canonicalLabel, renameLabelRecord, setProductActiveRecord, updateProductRecord } from "@/lib/products";
 import { requireSession } from "@/lib/session";
 import { BusinessError, cancelInvoice, createPurchase, createSale } from "@/lib/services/invoices";
 import { cancelPayment, recordPayment } from "@/lib/services/payments";
+import { createSaleReturn } from "@/lib/services/returns";
 import { adjustStock } from "@/lib/services/stock";
 import type { FormState } from "./auth";
 
@@ -346,4 +348,63 @@ export async function adjustStockAction(_: FormState, form: FormData): Promise<F
   }
   revalidatePath("/", "layout");
   redirect("/reports/stock?adjusted=1");
+}
+
+// ─── Settings ───────────────────────────────────────────────────
+
+const settingsSchema = z.object({
+  name: z.string().max(120),
+  gstin: z.string().max(15).optional(),
+  stateCode: z.string().max(2),
+  address: z.string().max(400).optional(),
+  phone: z.string().max(30).optional(),
+  email: z.string().max(120).optional(),
+  invoicePrefix: z.string().trim().max(16),
+  creditNotePrefix: z.string().trim().max(16),
+  bankName: z.string().max(80).optional(),
+  bankAccount: z.string().max(30).optional(),
+  bankIfsc: z.string().max(11).optional(),
+  upiId: z.string().max(80).optional(),
+  invoiceTerms: z.string().max(1000).optional(),
+});
+
+export async function saveSettings(_: FormState, form: FormData): Promise<FormState> {
+  const s = await requireSession();
+  const parsed = settingsSchema.safeParse(Object.fromEntries(form));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  try {
+    await updateBusinessSettings(s, parsed.data);
+  } catch (e) {
+    return friendly(e);
+  }
+  revalidatePath("/", "layout");
+  return { ok: true };
+}
+
+// ─── Sales returns ──────────────────────────────────────────────
+
+const returnSchema = z.object({
+  date: z.string().min(1),
+  note: opt,
+  lines: z.array(
+    z.object({
+      saleItemId: z.string().min(1),
+      units: z.coerce.number().int().min(0),
+      condition: z.enum(["GOOD", "DAMAGED", "EXPIRED"]),
+    }),
+  ),
+});
+
+export async function saveSaleReturn(saleId: string, _: FormState, form: FormData): Promise<FormState> {
+  const s = await requireSession();
+  const parsed = returnSchema.safeParse(JSON.parse(String(form.get("payload") ?? "{}")));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  let id: string;
+  try {
+    id = (await createSaleReturn(s, { saleId, ...parsed.data })).id;
+  } catch (e) {
+    return friendly(e);
+  }
+  revalidatePath("/", "layout");
+  redirect(`/returns/${id}`);
 }
