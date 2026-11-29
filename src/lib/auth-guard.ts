@@ -11,6 +11,8 @@ import { db } from "@/lib/db";
 export const LIMITS: Record<AuthAttemptKind, { windowMin: number; perEmail: number; perIp: number }> = {
   LOGIN: { windowMin: 15, perEmail: 5, perIp: 30 },
   RESET_REQUEST: { windowMin: 60, perEmail: 3, perIp: 10 },
+  SIGNUP: { windowMin: 60, perEmail: 3, perIp: 5 },
+  VERIFY_REQUEST: { windowMin: 60, perEmail: 3, perIp: 10 },
 };
 
 export async function clientIp() {
@@ -48,4 +50,17 @@ export async function isRateLimited(kind: AuthAttemptKind, email: string, ip: st
 
 export async function recordAttempt(kind: AuthAttemptKind, email: string, ip: string, success: boolean) {
   await db.authAttempt.create({ data: { kind, email, ip, success } });
+  // Housekeeping without a scheduler: about 1 in 50 attempts also deletes old rows.
+  if (Math.random() < 0.02) await pruneAuthData().catch(() => {});
+}
+
+/** Deletes attempt rows older than a day and tokens that expired over a day ago. */
+export async function pruneAuthData(now = new Date()) {
+  const dayAgo = new Date(now.getTime() - 86_400_000);
+  const [attempts, resets, verifies] = await Promise.all([
+    db.authAttempt.deleteMany({ where: { createdAt: { lt: dayAgo } } }),
+    db.passwordResetToken.deleteMany({ where: { expiresAt: { lt: dayAgo } } }),
+    db.emailVerifyToken.deleteMany({ where: { expiresAt: { lt: dayAgo } } }),
+  ]);
+  return { attempts: attempts.count, resets: resets.count, verifies: verifies.count };
 }

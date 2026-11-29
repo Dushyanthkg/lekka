@@ -16,13 +16,18 @@ export default function LoginPage() {
 
 function LoginForm() {
   const [state, action, pending] = useActionState(login, undefined);
-  const justReset = useSearchParams().get("reset") === "1";
+  const params = useSearchParams();
+  const justReset = params.get("reset") === "1";
+  const justVerified = params.get("verified") === "1";
   return (
     <Card className="p-6">
       <h1 className="mb-4 text-lg font-semibold">Log in</h1>
       <form action={action} className="space-y-4">
         {justReset && !state?.error && (
           <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">Password changed ✓ Log in with your new password.</p>
+        )}
+        {justVerified && !state?.error && (
+          <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">Email confirmed ✓ Log in to continue.</p>
         )}
         <ErrorNote error={state?.error} />
         <Field label="Email">

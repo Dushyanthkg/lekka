@@ -25,11 +25,15 @@ pnpm test
 
 Tests run against `lekka_test`, never your real database. They cover GST maths, purchases,
 FEFO sales, cartons, cancelling, payments, stock adjustments, business isolation, login limits
-and password reset. **Run them before every push.**
+password reset, email confirmation, product edit rules and two sales at the same moment.
+**Run them before every push.**
 
 ## Security
 
 - Login: 5 wrong passwords per email (or 30 per IP) in 15 minutes → blocked for 15 minutes.
+- Sign-up: at most 5 per IP per hour. New accounts must confirm their email within 3 days
+  (a banner reminds them; after that the app asks them to confirm before continuing).
+- Old login attempts and expired links are cleaned up automatically.
 - Password reset: single-use link, expires in 30 minutes, only a hash is stored. Set
   `RESEND_API_KEY` in production; locally the email is printed in the server log.
 - Changing or resetting a password logs that user out on every other device.

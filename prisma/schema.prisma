@@ -47,9 +47,12 @@ model User {
   passwordHash String
   // Sessions issued before this moment are rejected (set on password change/reset).
   passwordChangedAt DateTime?
+  // Null until the user clicks the link in the confirmation email.
+  emailVerifiedAt   DateTime?
   createdAt    DateTime     @default(now())
   memberships  Membership[]
   resetTokens  PasswordResetToken[]
+  verifyTokens EmailVerifyToken[]
 
   stockMoves        StockMovement[] @relation("MoveBy")
   ledgerEntries     LedgerEntry[]   @relation("LedgerBy")
@@ -79,6 +82,8 @@ model Membership {
 enum AuthAttemptKind {
   LOGIN
   RESET_REQUEST
+  SIGNUP
+  VERIFY_REQUEST
 }
 
 // Used to slow down password guessing. Old rows can be deleted any time.
@@ -96,6 +101,19 @@ model AuthAttempt {
 
 // Only a SHA-256 hash of the token is stored; the token itself is only in the email.
 model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// Confirms the user owns their email. Hashed like reset tokens.
+model EmailVerifyToken {
   id        String    @id @default(cuid())
   userId    String
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)

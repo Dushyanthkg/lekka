@@ -7,7 +7,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { GST_ALLOWED } from "@/lib/catalogue";
 import { toPaise } from "@/lib/money";
-import { canonicalLabel, renameLabel } from "@/lib/products";
+import { canonicalLabel, renameLabelRecord, setProductActiveRecord, updateProductRecord } from "@/lib/products";
 import { requireSession } from "@/lib/session";
 import { BusinessError, cancelInvoice, createPurchase, createSale } from "@/lib/services/invoices";
 import { cancelPayment, recordPayment } from "@/lib/services/payments";
@@ -76,47 +76,13 @@ export async function createProduct(_: FormState, form: FormData): Promise<FormS
   return { ok: true };
 }
 
-/**
- * Edit a product. Bills already saved keep their own copy of rate, GST %, unit and
- * pack size, so changes here only affect bills made from now on.
- * The base unit is locked once stock has moved, because every stock number is
- * counted in it (changing PAC → BOX would silently re-label existing stock).
- */
 export async function updateProduct(productId: string, _: FormState, form: FormData): Promise<FormState> {
   const s = await requireSession();
-  if (s.role === "STAFF") return { error: "Only the owner or an admin can edit products." };
   const parsed = productSchema.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const d = parsed.data;
-  d.brand = await canonicalLabel(s.businessId, "brand", d.brand);
-  d.category = await canonicalLabel(s.businessId, "category", d.category);
-  if (d.caseUnit && d.packSize < 2) return { error: `Enter how many ${d.unit} are in 1 ${d.caseUnit}.` };
-  if (d.caseUnit === d.unit) return { error: "The bigger unit must be different from the selling unit." };
-
-  const current = await db.product.findFirst({
-    where: { id: productId, businessId: s.businessId },
-    select: { unit: true, _count: { select: { batches: true } } },
-  });
-  if (!current) return { error: "Product not found." };
-  if (current.unit !== d.unit && current._count.batches > 0)
-    return {
-      error: `Stock for this product is already counted in ${current.unit}, so that can't be changed. Add a new product instead.`,
-    };
-
   try {
-    await db.product.update({
-      where: { id: productId },
-      data: {
-        ...d,
-        code: d.code ?? null,
-        brand: d.brand ?? null,
-        category: d.category ?? null,
-        hsn: d.hsn ?? null,
-        caseUnit: d.caseUnit ?? null,
-        packSize: d.caseUnit ? d.packSize : 1,
-        salePrice: toPaise(d.salePrice),
-      },
-    });
+    await updateProductRecord(s, productId, { ...d, salePrice: toPaise(d.salePrice) });
   } catch (e) {
     return friendly(e);
   }
@@ -133,12 +99,14 @@ const renameSchema = z.object({
 /** Rename a brand/category everywhere, or merge it into another by renaming to that name. */
 export async function renameLabelAction(_: FormState, form: FormData): Promise<FormState> {
   const s = await requireSession();
-  if (s.role === "STAFF") return { error: "Only the owner or an admin can do this." };
   const parsed = renameSchema.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { field, from, to } = parsed.data;
-  if (from === to) return { error: "That's the same name." };
-  await renameLabel(s.businessId, field, from, to);
+  try {
+    await renameLabelRecord(s, field, from, to);
+  } catch (e) {
+    return friendly(e);
+  }
   revalidatePath("/products");
   revalidatePath("/products/tidy");
   return { ok: true };
@@ -147,9 +115,11 @@ export async function renameLabelAction(_: FormState, form: FormData): Promise<F
 /** Hide a product from new bills (or bring it back). History and stock stay untouched. */
 export async function setProductActive(productId: string, active: boolean): Promise<FormState> {
   const s = await requireSession();
-  if (s.role === "STAFF") return { error: "Only the owner or an admin can do this." };
-  const r = await db.product.updateMany({ where: { id: productId, businessId: s.businessId }, data: { active } });
-  if (r.count !== 1) return { error: "Product not found." };
+  try {
+    await setProductActiveRecord(s, productId, active);
+  } catch (e) {
+    return friendly(e);
+  }
   revalidatePath("/products");
   revalidatePath(`/products/${productId}/edit`);
   return { ok: true };

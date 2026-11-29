@@ -39,7 +39,7 @@ async function main() {
     },
   });
   const user = await db.user.create({
-    data: { name: "Demo Owner", email: EMAIL, passwordHash: await bcrypt.hash("demo12345", 10) },
+    data: { name: "Demo Owner", email: EMAIL, passwordHash: await bcrypt.hash("demo12345", 10), emailVerifiedAt: new Date() },
   });
   await db.membership.create({ data: { userId: user.id, businessId: business.id, role: "OWNER" } });
   const s: Session = { userId: user.id, businessId: business.id, role: "OWNER", name: user.name };

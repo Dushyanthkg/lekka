@@ -7,8 +7,9 @@ import { z } from "zod";
 import { clientIp, isRateLimited, recordAttempt } from "@/lib/auth-guard";
 import { db } from "@/lib/db";
 import { sendEmail } from "@/lib/email";
+import { VERIFY_TTL_HOURS, createVerifyToken, verifyEmailWithToken } from "@/lib/email-verify";
 import { RESET_TTL_MIN, createResetToken, resetPasswordWithToken } from "@/lib/password-reset";
-import { createSession, destroySession, requireSession } from "@/lib/session";
+import { createSession, destroySession, getSession, requireSession } from "@/lib/session";
 
 export type FormState = { error?: string; ok?: boolean } | undefined;
 
@@ -30,6 +31,11 @@ export async function signup(_: FormState, form: FormData): Promise<FormState> {
   const parsed = signupSchema.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const d = parsed.data;
+  const ip = await clientIp();
+
+  if (await isRateLimited("SIGNUP", d.email, ip))
+    return { error: "Too many sign-ups from here. Please try again in an hour." };
+  await recordAttempt("SIGNUP", d.email, ip, true);
 
   if (await db.user.findUnique({ where: { email: d.email } }))
     return { error: "An account with this email already exists. Log in instead." };
@@ -46,6 +52,7 @@ export async function signup(_: FormState, form: FormData): Promise<FormState> {
     return { user, business };
   });
 
+  await sendVerifyEmail(user.id, d.email, user.name);
   await createSession({ userId: user.id, businessId: business.id, role: "OWNER", name: user.name });
   redirect("/dashboard");
 }
@@ -151,4 +158,39 @@ export async function changePassword(_: FormState, form: FormData): Promise<Form
   });
   await createSession(s); // fresh issued-at, so this device stays logged in
   return { ok: true };
+}
+
+// ─── Email confirmation ─────────────────────────────────────────
+
+async function sendVerifyEmail(userId: string, email: string, name: string) {
+  const token = await createVerifyToken(userId);
+  const link = `${await appOrigin()}/confirm-email?token=${token}`;
+  await sendEmail({
+    to: email,
+    subject: "Confirm your email for Lekka",
+    text:
+      `Hi ${name},\n\nWelcome to Lekka! Please confirm this is your email by opening this link (valid for ${VERIFY_TTL_HOURS} hours):\n\n${link}\n\n` +
+      "If you didn't create a Lekka account, ignore this email.",
+  });
+}
+
+export async function resendVerification(): Promise<FormState> {
+  const session = await getSession();
+  if (!session) redirect("/login");
+  const user = await db.user.findUnique({ where: { id: session.userId } });
+  if (!user) redirect("/logout");
+  if (user.emailVerifiedAt) return { ok: true };
+  const ip = await clientIp();
+  if (await isRateLimited("VERIFY_REQUEST", user.email, ip))
+    return { error: "Too many emails sent. Please check your inbox (and spam), or try again in an hour." };
+  await recordAttempt("VERIFY_REQUEST", user.email, ip, true);
+  await sendVerifyEmail(user.id, user.email, user.name);
+  return { ok: true };
+}
+
+export async function confirmEmail(_: FormState, form: FormData): Promise<FormState> {
+  const userId = await verifyEmailWithToken(String(form.get("token") ?? ""));
+  if (!userId) return { error: "This link has expired or was already used. Log in and ask for a new one." };
+  const session = await getSession();
+  redirect(session?.userId === userId ? "/dashboard?verified=1" : "/login?verified=1");
 }
